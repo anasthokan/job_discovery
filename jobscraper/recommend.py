@@ -245,9 +245,12 @@ def recommend_by_text(
     *,
     job_title: str = "",
     description: str = "",
-    limit: int = DEFAULT_LIMIT,
+    limit: int | None = DEFAULT_LIMIT,
 ) -> tuple[list[dict], list[str]]:
-    """Rank listings by a job title and description sent from the frontend."""
+    """Rank listings by a job title and description sent from the frontend.
+
+    limit=None keeps every related listing. A number still caps the returned rows.
+    """
     title = (job_title or "").strip()
     body = (description or "").strip()
     if not title and not body:
@@ -304,4 +307,6 @@ def recommend_by_text(
             }
         )
     ranked.sort(key=lambda row: (-row["match"]["score"], row.get("daysAgo") or 0, row.get("title") or ""))
+    if limit is None:
+        return ranked, skills
     return ranked[: _clamp_limit(limit)], skills

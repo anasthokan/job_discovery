@@ -940,7 +940,7 @@ def _recommend_payload(
             filtered,
             job_title=title,
             description=body,
-            limit=MAX_LIMIT,
+            limit=None,
         )
     else:
         ranked_all = recommend_jobs(filtered, skills, limit=MAX_LIMIT)

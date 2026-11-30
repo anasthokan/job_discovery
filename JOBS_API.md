@@ -403,7 +403,7 @@ HTTP `200`:
 }
 ```
 
-Jobs are sorted by `match.score` (high first), then newest. `limit` max is **100**, default **25**.
+Jobs are sorted by `match.score` (high first), then newest. `limit` is the page size: max **100**, default **25**. A title or description match returns every related listing in `total`; use `page` to read the rest.
 
 `title_match` is present when the call sent `job_title` or `description`. It is `true` when the listing title fits that role (`Front-End Engineer` counts as `Frontend Developer`). Skill-only calls omit it.
 

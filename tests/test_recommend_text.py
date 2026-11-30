@@ -75,6 +75,21 @@ class RecommendByTextTests(unittest.TestCase):
         ranked, _skills = recommend_by_text(listings, description="Java")
         self.assertEqual([job["title"] for job in ranked], ["Java Engineer"])
 
+    def test_uncapped_limit_returns_every_related_listing(self):
+        listings = [
+            {
+                "title": f"Frontend Developer {index}",
+                "description": "React and TypeScript",
+                "skills": ["React"],
+                "daysAgo": index,
+            }
+            for index in range(120)
+        ]
+        ranked, _skills = recommend_by_text(listings, job_title="Frontend Developer", limit=None)
+        self.assertEqual(len(ranked), 120)
+        capped, _skills = recommend_by_text(listings, job_title="Frontend Developer", limit=100)
+        self.assertEqual(len(capped), 100)
+
     def test_skill_ranking_is_unchanged(self):
         ranked = recommend_jobs(JOBS, ["Python", "FastAPI"])
         self.assertEqual([job["title"] for job in ranked], ["Backend Engineer"])
