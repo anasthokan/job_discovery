@@ -14,7 +14,7 @@ Related APIs: `RESUME_API.md`, `ATS_API.md`, `CV_API.md`, `CONVERT_API.md`, `EVE
 
 1. **Listings** — return US job listings (title, company, skills, description, job_type, location, board, apply URL)
 2. **Scrape** — refresh from public job boards and **upsert into MySQL** (JSON file is a backup)
-3. **Recommend** — rank those listings against candidate skills (or a resume)
+3. **Recommend** — rank those listings against a job title and description, or against candidate skills (or a resume)
 4. **Schedule** — scrape runs **twice a day** (default 08:00 and 20:00 IST) so the database stays fresh
 
 Listings come from MySQL when `.env` has `MYSQL_*` set, otherwise from the last `data/jobs.json` scrape. If `count` is `0`, scrape first (or call recommend with `refresh= true`).
@@ -31,7 +31,7 @@ US jobs only. Remote + named US states. Foreign listings are dropped.
 | POST | `/api/scrape` | Scrape boards, save to MySQL, return this run |
 | GET | `/api/scrape/status` | MySQL + last scrape + next schedule |
 | GET | `/api/recommend` | Contract |
-| GET | `/api/recommend/{candidate_id}` | Rank listings for the profile saved at registration |
+| GET | `/api/recommend/{candidate_id}` | Rank listings for a job title and description, or for the saved profile |
 | PUT | `/api/candidates/{candidate_id}` | Save the registration profile under that API id |
 | POST | `/api/candidates/{candidate_id}/resume` | Attach the master resume and extract skills |
 | POST | `/api/recommend` | Rank listings from a candidate id, skill list, or resume |
@@ -148,22 +148,76 @@ Master resume from step 4:
 curl -X POST "{BASE_URL}/api/candidates/123/resume" -F "file=@C:\path\to\resume.pdf"
 ```
 
-Then recommend with only the id:
+The same URL, with no `job_title` and no `description`, returns every listing for `state`, `platform`, and `days`. Saved skills are not read. `skills` in the response is `[]` because the URL did not send any. Do not add a skills query.
 
 ```bash
-curl "{BASE_URL}/api/recommend/123?limit=20"
+curl "{BASE_URL}/api/recommend/117?state=All&platform=All&days=30&limit=10&page=1"
 ```
 
 ```js
-const res = await fetch(`${BASE_URL}/api/recommend/${candidateId}?limit=20`);
+const params = new URLSearchParams({
+  state: "All",
+  platform: "All",
+  days: "30",
+  limit: "10",
+  page: "1",
+});
+const res = await fetch(`${BASE_URL}/api/recommend/${candidateId}?${params}`);
 const data = await res.json();
 if (!res.ok) throw new Error(data.detail || "Recommend failed");
-// data.candidate_id, data.skills, data.filters, data.jobs
+// data.skills is []
+// data.jobs is every listing for those filters, this page only
+// data.total is the full match count
 // data.jobs[0].job_id is ezyjob.jobs.id — use this in the app
-// data.jobs[0].id is the board source id
 ```
 
-`POST /api/recommend` with `{ "candidate_id": "123" }` does the same thing. Extra `skills` on that body replace the saved skill list for this call only.
+`POST /api/recommend` with only `{ "candidate_id": "117" }` does the same thing. Skills on that body are ignored unless you also send `job_title` or `description`.
+
+## Recommend by job title and description
+
+Add `job_title` and `description` to the same URL when the frontend has them. Listings are then ranked against that text. Saved profile skills are not used. Location, remote, visa, and years filters from the saved user still apply.
+
+`job_title` and `description` are both optional, but at least one is required for this mode. A long description belongs in the POST body. The GET query is the same call the dashboard already makes, with the two fields added.
+
+```bash
+curl "{BASE_URL}/api/recommend/117?job_title=Frontend%20Developer&description=React%2C%20TypeScript%2C%20CSS&state=All&platform=All&days=30&limit=10&page=1"
+```
+
+```js
+const params = new URLSearchParams({
+  job_title: "Frontend Developer",
+  description: "React, TypeScript, CSS, responsive UI",
+  state: "All",
+  platform: "All",
+  days: "30",
+  limit: "10",
+  page: "1",
+});
+const res = await fetch(`${BASE_URL}/api/recommend/${candidateId}?${params}`);
+const data = await res.json();
+if (!res.ok) throw new Error(data.detail || "Recommend failed");
+// data.matched_on is "job_title_and_description", "job_title", or "description"
+// data.job_title echoes the title that was sent
+// data.jobs[0].match.score is 0-100
+// data.jobs[0].match.title_match is true when the listing title fits the role
+// data.jobs[0].match.matched_skills are skills from the description that the listing has
+```
+
+The same fields work on `POST /api/recommend` when the description is long:
+
+```json
+{
+  "candidate_id": "117",
+  "job_title": "Frontend Developer",
+  "description": "Build responsive interfaces with React, TypeScript, and CSS.",
+  "state": "All",
+  "platform": "All",
+  "days": 30,
+  "limit": 10
+}
+```
+
+Omit `candidate_id` to rank the cached listings with no profile filters. When `job_title` or `description` is present, `skills` on that body are ignored.
 
 Preferences from registration:
 
@@ -175,7 +229,7 @@ Preferences from registration:
 | `need_visa_sponsorship` `yes`, or `authorized_to_work` `no` | Drop listings that say no sponsorship or require US citizenship |
 | Work history dates | Drop listings that ask for more years than the candidate has |
 
-`404` if that id was never saved. `400` if the profile has no skills yet.
+`404` if that id was never saved. `GET /api/recommend/{candidate_id}` without `job_title` and `description` returns the filtered listings and does not return `400` for a missing skill list.
 
 ## Recommend from skills
 
@@ -351,7 +405,9 @@ HTTP `200`:
 
 Jobs are sorted by `match.score` (high first), then newest. `limit` max is **100**, default **25**.
 
-`hint` is a string when the cache is empty or nothing overlapped the skills. Otherwise `null`.
+`title_match` is present when the call sent `job_title` or `description`. It is `true` when the listing title fits that role (`Front-End Engineer` counts as `Frontend Developer`). Skill-only calls omit it.
+
+`hint` is a string when the cache is empty, nothing overlapped the skills, or nothing matched the job title and description. Otherwise `null`.
 
 Use `job.id` with `POST /api/cv/from-job` as `job_id` to tailor a CV to that listing.
 
@@ -361,7 +417,7 @@ JSON `{ "detail": "..." }`.
 
 | Status | When |
 | --- | --- |
-| 400 | No skills, and resume / text had none. Or the saved candidate has no skills |
+| 400 | `POST /api/recommend` had no candidate, no job title, no description, and no skills or resume |
 | 404 | `candidate_id` was never saved with PUT `/api/candidates/{candidate_id}` |
 | 409 | A scrape is already running (`refresh=true` or `/api/scrape`) |
 | 413 | Resume file larger than 8 MB |

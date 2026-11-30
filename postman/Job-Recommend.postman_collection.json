@@ -1,0 +1,155 @@
+{
+  "info": {
+    "name": "Job Recommend",
+    "description": "Local test for recommended jobs.\n\nImport this collection in Postman. Collection variable baseUrl is http://127.0.0.1:9001. The API must be running on that port.\n\nRun the folder from top to bottom. The first request saves candidate 117 in the local database, because this machine has jobs but no ezyjob.users table.\n\n1. All jobs — same URL as the dashboard. No job_title, no description. skills in the response is [].\n2. By job title and description — add those two query params on the same URL. Jobs are ranked. matched_on is job_title_and_description.\n\nNo auth.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:9001"
+    },
+    {
+      "key": "candidateId",
+      "value": "117"
+    },
+    {
+      "key": "jobTitle",
+      "value": "Product Manager"
+    },
+    {
+      "key": "description",
+      "value": "Own the product roadmap and work with engineering and stakeholders"
+    },
+    {
+      "key": "days",
+      "value": "60"
+    }
+  ],
+  "item": [
+    {
+      "name": "Recommend",
+      "item": [
+        {
+          "name": "Save local candidate",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"first_name\": \"Local\",\n  \"last_name\": \"Tester\",\n  \"email\": \"local@example.com\",\n  \"city\": \"\",\n  \"state\": \"\",\n  \"willing_to_relocate\": \"yes\",\n  \"open_to_remote\": \"yes\",\n  \"need_visa_sponsorship\": \"no\",\n  \"authorized_to_work\": \"yes\"\n}"
+            },
+            "url": "{{baseUrl}}/api/candidates/{{candidateId}}",
+            "description": "Creates candidate 117 in job_discovery_candidates so the recommend calls do not need the ezyjob.users table.\n\nwilling_to_relocate yes keeps state=All from dropping jobs."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('candidate was saved', function () {",
+                  "    pm.expect(data.ok).to.eql(true);",
+                  "    pm.expect(data.candidate_id).to.eql(pm.collectionVariables.get('candidateId'));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "All jobs, no title or description",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/recommend/{{candidateId}}?state=All&platform=All&days={{days}}&limit=10&page=1",
+            "description": "This is the dashboard URL. Do not send job_title or description.\n\nExpect skills to be an empty array. Jobs are the listings for state, platform, and days. They are not ranked by saved skills.\n\nLocal listings were scraped on 2026-10-26, so days=30 is empty. The collection variable days is 60 so those listings are included. Production can use 30."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('all jobs, skills unused', function () {",
+                  "    pm.expect(data.ok).to.eql(true);",
+                  "    pm.expect(data.candidate_id).to.eql(pm.collectionVariables.get('candidateId'));",
+                  "    pm.expect(data.skills).to.eql([]);",
+                  "    pm.expect(data).to.not.have.property('matched_on');",
+                  "    pm.expect(data.jobs).to.be.an('array');",
+                  "    pm.expect(data.total).to.be.a('number');",
+                  "    pm.expect(data.pagination.page).to.eql(1);",
+                  "    pm.expect(data.total).to.be.at.least(1);",
+                  "    pm.expect(data.jobs.length).to.be.at.most(10);",
+                  "});",
+                  "pm.test('listings are not skill-ranked', function () {",
+                  "    data.jobs.forEach(function (job) {",
+                  "        pm.expect(job).to.have.property('title');",
+                  "        pm.expect(job).to.not.have.property('match');",
+                  "    });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rank by job title and description",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/recommend/{{candidateId}}?job_title={{jobTitle}}&description={{description}}&state=All&platform=All&days={{days}}&limit=10&page=1",
+            "description": "Same URL as the dashboard, plus job_title and description.\n\nChange the collection variables jobTitle and description, then Send.\n\nmatched_on is job_title_and_description. Each job has match.score and match.title_match. Saved skills are not used."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('ranked by the title and description that were sent', function () {",
+                  "    pm.expect(data.ok).to.eql(true);",
+                  "    pm.expect(data.matched_on).to.eql('job_title_and_description');",
+                  "    pm.expect(data.job_title).to.eql(pm.collectionVariables.get('jobTitle'));",
+                  "    pm.expect(data.jobs).to.be.an('array');",
+                  "    pm.expect(data.total).to.be.at.least(1);",
+                  "});",
+                  "pm.test('scores are 1-100 and sorted high to low', function () {",
+                  "    let previous = 101;",
+                  "    data.jobs.forEach(function (job) {",
+                  "        pm.expect(job.match.score).to.be.a('number');",
+                  "        pm.expect(job.match.score).to.be.within(1, 100);",
+                  "        pm.expect(job.match.title_match).to.be.a('boolean');",
+                  "        pm.expect(job.match.score).to.be.at.most(previous);",
+                  "        previous = job.match.score;",
+                  "        if (job.match.title_match) {",
+                  "            pm.expect(job.title.toLowerCase()).to.match(/product/);",
+                  "        }",
+                  "    });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

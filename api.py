@@ -59,6 +59,7 @@ from jobscraper.recommend import (
     MAX_LIMIT,
     normalize_skills,
     parse_skill_query,
+    recommend_by_text,
     recommend_jobs,
 )
 from jobscraper.resume_parser import ResumeParseError, parse_resume_bytes, parse_resume_text
@@ -420,6 +421,14 @@ class RecommendRequest(BaseModel):
         description="Candidate API id from registration. Loads the saved profile.",
     )
     skills: list[str] = Field(default_factory=list, description="Candidate skills, e.g. Python, FastAPI, AWS")
+    job_title: str = Field(
+        "",
+        description="Role to match, for example Frontend Developer. Omit this and description to return every listing for the filters.",
+    )
+    description: str = Field(
+        "",
+        description="Job description from the frontend. Listings are ranked against this text and job_title.",
+    )
     resume_text: str | None = Field(None, description="Optional raw resume text; skills are extracted from it")
     resume: ResumeInput | None = Field(None, description="Optional parsed resume JSON from /api/resume/parse")
     state: str = Field("All", description="US state filter, Remote, or All")
@@ -503,9 +512,9 @@ def load_jobs_json() -> list[dict]:
     return payload if isinstance(payload, list) else []
 
 
-def load_jobs() -> list[dict]:
+def load_jobs(description_chars: int = 800) -> list[dict]:
     if mysql_configured():
-        rows = load_jobs_mysql()
+        rows = load_jobs_mysql(description_chars=description_chars)
         if rows:
             return rows
     from jobscraper.salary import salary_bounds
@@ -890,6 +899,10 @@ def _candidate_id_or_http(value: str) -> str:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+def _text_query(job_title: str, description: str) -> tuple[str, str]:
+    return (job_title or "").strip()[:300], (description or "").strip()[:20000]
+
+
 def _recommend_payload(
     *,
     skills: list[str],
@@ -902,23 +915,35 @@ def _recommend_payload(
     page: int = 1,
     candidate_id: str | None = None,
     profile: dict | None = None,
+    job_title: str = "",
+    description: str = "",
 ) -> dict:
+    title, body = _text_query(job_title, description)
+    text_mode = bool(title or body)
     if refresh:
         if not SCRAPE_LOCK.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="A scrape is already running. Try again in a moment.")
         try:
-            run_spider(",".join(skills), state, platform, city)
+            run_spider(",".join(skills) or title or body[:120], state, platform, city)
         except subprocess.TimeoutExpired as exc:
             raise HTTPException(status_code=504, detail="Job scrape timed out.") from exc
         finally:
             SCRAPE_LOCK.release()
     list_state = "All" if profile is not None and (not state or state == "All") else state
     list_city = "" if profile is not None and not city else city
-    pool = load_jobs()
+    pool = load_jobs(4000 if text_mode else 800)
     filtered = filter_jobs(pool, [], list_state, platform, days, list_city)
     if profile is not None:
         filtered = filter_jobs_for_candidate(filtered, profile, state=state, city=city)
-    ranked_all = recommend_jobs(filtered, skills, limit=MAX_LIMIT)
+    if text_mode:
+        ranked_all, skills = recommend_by_text(
+            filtered,
+            job_title=title,
+            description=body,
+            limit=MAX_LIMIT,
+        )
+    else:
+        ranked_all = recommend_jobs(filtered, skills, limit=MAX_LIMIT)
     page_num = max(page, 1)
     start = (page_num - 1) * limit
     ranked = ranked_all[start : start + limit]
@@ -929,6 +954,8 @@ def _recommend_payload(
         hint = "No listings matched this candidate's location, remote, or visa preferences."
     elif not filtered:
         hint = _empty_cache_hint()
+    elif not ranked_all and text_mode:
+        hint = "No listings matched this job title and description."
     elif not ranked_all:
         hint = "Listings were found, but none overlapped these skills. Try refresh=true or broader skills."
     payload = {
@@ -941,6 +968,15 @@ def _recommend_payload(
         "hint": hint,
         **cache_meta(),
     }
+    if title:
+        payload["job_title"] = title
+    if text_mode:
+        if title and body:
+            payload["matched_on"] = "job_title_and_description"
+        elif title:
+            payload["matched_on"] = "job_title"
+        else:
+            payload["matched_on"] = "description"
     if candidate_id:
         payload["candidate_id"] = candidate_id
     if profile is not None:
@@ -1700,12 +1736,32 @@ def recommend_contract():
                     "authorized_to_work": "yes",
                 },
             },
+            "recommend_for_candidate": {
+                "method": "GET",
+                "path": "/api/recommend/{candidate_id}",
+                "example": (
+                    "/api/recommend/117?job_title=Frontend%20Developer"
+                    "&description=React%2C%20TypeScript%2C%20CSS"
+                    "&state=All&platform=All&days=30&limit=10&page=1"
+                ),
+                "query": {
+                    "job_title": "Frontend Developer",
+                    "description": "React, TypeScript, CSS, responsive UI",
+                    "state": "All",
+                    "platform": "All",
+                    "days": 30,
+                    "limit": 10,
+                    "page": 1,
+                },
+            },
             "recommend": {
                 "method": "POST",
                 "path": "/api/recommend",
                 "content_type": "application/json",
                 "body": {
                     "candidate_id": "123",
+                    "job_title": "Frontend Developer",
+                    "description": "React, TypeScript, CSS, responsive UI",
                     "skills": ["Python", "FastAPI", "AWS"],
                     "resume_text": "optional raw resume text",
                     "resume": "optional parsed resume JSON",
@@ -1799,19 +1855,6 @@ def recommend_roles(
     }
 
 
-def _candidate_skills_or_http(profile: dict, explicit: list[str] | None = None) -> list[str]:
-    found = normalize_skills(explicit or []) or skills_from_profile(profile)
-    if not found:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "This candidate has no skills yet. Send skills or resume_text, "
-                "or POST /api/candidates/{candidate_id}/resume."
-            ),
-        )
-    return found
-
-
 def _require_candidate(candidate_id: str) -> tuple[str, dict]:
     cid = _candidate_id_or_http(candidate_id)
     profile = _stored_candidate(cid)
@@ -1875,23 +1918,65 @@ async def upload_candidate_resume(
     return {"ok": True, "candidate_id": cid, "skills": skills_from_profile(saved)}
 
 
-@app.get("/api/recommend/{candidate_id}", summary="Recommend jobs for a saved candidate API id")
+def _all_jobs_payload(
+    *,
+    state: str,
+    platform: str,
+    days: int,
+    city: str,
+    limit: int,
+    page: int,
+    candidate_id: str,
+    profile: dict,
+) -> dict:
+    """Listings for the URL filters. Saved skills are not read and do not rank or drop jobs."""
+    pool = load_jobs()
+    list_state = "All" if not state or state == "All" else state
+    list_city = "" if not city else city
+    filtered = filter_jobs(pool, [], list_state, platform, days, list_city)
+    filtered = filter_jobs_for_candidate(filtered, profile, state=state, city=city)
+    page_num = max(page, 1)
+    start = (page_num - 1) * limit
+    rows = filtered[start : start + limit]
+    hint = None
+    if not pool:
+        hint = _empty_cache_hint()
+    elif not filtered:
+        hint = "No listings matched this user's location or visa preferences."
+    return {
+        "ok": True,
+        "candidate_id": candidate_id,
+        "skills": [],
+        "jobs": _with_time_ago(rows),
+        "count": len(rows),
+        "total": len(filtered),
+        "limit": limit,
+        "offset": start,
+        "pagination": _pagination(len(filtered), limit, start),
+        "filters": applied_filters(profile, state=state, city=city),
+        "hint": hint,
+        **cache_meta(),
+    }
+
+
+@app.get("/api/recommend/{candidate_id}", summary="List jobs for a candidate, or rank them by a job title and description")
 def recommend_for_candidate(
     candidate_id: str,
     state: str = Query("All"),
     platform: str = Query("All"),
     days: int = Query(30),
     city: str = Query(""),
-    skills: str = Query("", description="Optional comma-separated skills. Used when the user profile has none."),
+    job_title: str = Query("", description="Role to match, for example Frontend Developer. Omit to return every listing for the filters."),
+    description: str = Query("", description="Job description. Omit, with job_title, to return every listing for the filters."),
     limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     page: int = Query(1, ge=1),
     refresh: bool = Query(False),
 ):
     cid, profile = _require_candidate(candidate_id)
-    found = parse_skill_query(skills) or skills_from_profile(profile)
-    if found:
+    title, body = _text_query(job_title, description)
+    if title or body:
         return _recommend_payload(
-            skills=found,
+            skills=[],
             state=state,
             platform=platform,
             days=days,
@@ -1901,52 +1986,64 @@ def recommend_for_candidate(
             page=page,
             candidate_id=cid,
             profile=profile,
+            job_title=title,
+            description=body,
         )
-    pool = load_jobs()
-    filtered = filter_jobs(pool, [], "All" if not state or state == "All" else state, platform, days, "" if not city else city)
-    if profile is not None:
-        filtered = filter_jobs_for_candidate(filtered, profile, state=state, city=city)
-    start = (page - 1) * limit
-    rows = filtered[start : start + limit]
-    hint = "No skills are stored for this user, so these are the latest listings."
-    if not pool:
-        hint = _empty_cache_hint()
-    elif not filtered:
-        hint = "No listings matched this user's location or visa preferences."
-    return {
-        "ok": True,
-        "candidate_id": cid,
-        "skills": [],
-        "jobs": _with_time_ago(rows),
-        "count": len(rows),
-        "total": len(filtered),
-        "limit": limit,
-        "offset": start,
-        "pagination": _pagination(len(filtered), limit, start),
-        "filters": applied_filters(profile or {}, state=state, city=city),
-        "hint": hint,
-        **cache_meta(),
-    }
+    return _all_jobs_payload(
+        state=state,
+        platform=platform,
+        days=days,
+        city=city,
+        limit=limit,
+        page=page,
+        candidate_id=cid,
+        profile=profile,
+    )
 
 
 @app.post(
     "/api/recommend",
-    summary="Recommend job listings from a candidate id, skills, or a resume",
+    summary="Recommend job listings from a job title and description, a candidate id, skills, or a resume",
 )
 def recommend_from_json(body: RecommendRequest):
+    title, posted = _text_query(body.job_title, body.description)
     if body.candidate_id:
         cid, profile = _require_candidate(body.candidate_id)
-        skills = _candidate_skills_or_http(profile, body.skills)
+        if title or posted:
+            return _recommend_payload(
+                skills=[],
+                state=body.state,
+                platform=body.platform,
+                days=body.days,
+                city=body.city,
+                limit=body.limit,
+                refresh=body.refresh,
+                candidate_id=cid,
+                profile=profile,
+                job_title=title,
+                description=posted,
+            )
+        return _all_jobs_payload(
+            state=body.state,
+            platform=body.platform,
+            days=body.days,
+            city=body.city,
+            limit=body.limit,
+            page=1,
+            candidate_id=cid,
+            profile=profile,
+        )
+    if title or posted:
         return _recommend_payload(
-            skills=skills,
+            skills=[],
             state=body.state,
             platform=body.platform,
             days=body.days,
             city=body.city,
             limit=body.limit,
             refresh=body.refresh,
-            candidate_id=cid,
-            profile=profile,
+            job_title=title,
+            description=posted,
         )
     resume_payload = body.resume.model_dump() if body.resume else None
     skills = _skills_from_inputs(body.skills, body.resume_text, resume_payload)

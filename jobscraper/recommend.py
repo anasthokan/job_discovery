@@ -1,9 +1,11 @@
-"""Rank scraped job listings against a candidate skill list."""
+"""Rank scraped job listings against a candidate skill list, or a job title and description."""
 
 from __future__ import annotations
 
-from jobscraper.jd_to_cv import SKILL_RELATED
-from jobscraper.resume_parser import SKILL_CANONICAL
+import re
+
+from jobscraper.jd_to_cv import SKILL_RELATED, STOPWORDS
+from jobscraper.resume_parser import SKILL_CANONICAL, SKILL_PATTERN
 
 DEFAULT_LIMIT = 25
 MAX_LIMIT = 100
@@ -89,3 +91,217 @@ def _clamp_limit(limit: int) -> int:
     except (TypeError, ValueError):
         value = DEFAULT_LIMIT
     return max(1, min(value, MAX_LIMIT))
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_PHRASES = (
+    ("front-end", "frontend"),
+    ("front end", "frontend"),
+    ("back-end", "backend"),
+    ("back end", "backend"),
+    ("full-stack", "fullstack"),
+    ("full stack", "fullstack"),
+)
+_GENERIC_TITLE = {
+    "developer", "developers", "engineer", "engineers", "engineering",
+    "manager", "managers", "management", "specialist", "specialists",
+    "analyst", "analysts", "associate", "senior", "junior", "lead",
+    "staff", "principal", "intern", "internship", "sr", "jr", "level", "mid",
+}
+_SHORT_TITLE = {"ui", "qa", "ml", "ai", "hr", "pm", "sre", "ios"}
+_TITLE_SKIP = STOPWORDS | {
+    "build", "building", "looking", "working", "ability", "skills", "skill",
+    "knowledge", "responsible", "responsibilities", "requirements",
+    "qualifications", "preferred", "opportunity", "company", "position",
+    "candidate", "candidates", "based", "develop", "developed", "development",
+    "applications", "application", "systems", "system", "solutions", "support",
+    "customer", "business", "people", "time", "help",
+    "make", "making", "best", "like", "seeking", "hiring", "join",
+}
+_CONTENT_SKIP = _TITLE_SKIP | _GENERIC_TITLE
+
+
+def _plain(text: str) -> str:
+    return _TAG_RE.sub(" ", str(text or ""))
+
+
+def _role_text(text: str) -> str:
+    cleaned = _plain(text).lower()
+    for source, target in _PHRASES:
+        cleaned = cleaned.replace(source, target)
+    cleaned = cleaned.replace("-", " ")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _loose(text: str) -> str:
+    cleaned = _plain(text).lower()
+    cleaned = cleaned.replace("-", " ").replace(".", " ").replace("/", " ")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _contains_term(blob: str, term: str) -> bool:
+    term = re.sub(r"\s+", " ", (term or "").strip())
+    if not term:
+        return False
+    return re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", blob) is not None
+
+
+def skills_from_text(*parts: str) -> list[str]:
+    blob = "\n".join(part for part in parts if part)
+    found = [SKILL_CANONICAL[match.lower()] for match in SKILL_PATTERN.findall(blob)]
+    return normalize_skills(found)
+
+
+def _title_tokens(title: str) -> tuple[list[str], list[str]]:
+    distinctive: list[str] = []
+    generic: list[str] = []
+    seen: set[str] = set()
+    for token in re.findall(r"[a-z0-9]{2,}", _role_text(title)):
+        if token in seen or token in _TITLE_SKIP:
+            continue
+        if len(token) < 3 and token not in _SHORT_TITLE:
+            continue
+        seen.add(token)
+        if token in _GENERIC_TITLE:
+            generic.append(token)
+        else:
+            distinctive.append(token)
+    return distinctive, generic
+
+
+def _skill_keys(skills: list[str]) -> set[str]:
+    keys: set[str] = set()
+    for skill in skills:
+        keys.update(re.findall(r"[a-z0-9]{3,}", _role_text(skill)))
+    return keys
+
+
+def _content_words(description: str, skill_keys: set[str]) -> list[str]:
+    words: list[str] = []
+    seen: set[str] = set()
+    for token in re.findall(r"[a-z0-9]{4,}", _role_text(description)):
+        if token in seen or token in _CONTENT_SKIP or token in skill_keys:
+            continue
+        seen.add(token)
+        words.append(token)
+        if len(words) >= 24:
+            break
+    return words
+
+
+def _title_points(listing_title: str, distinctive: list[str], generic: list[str]) -> tuple[int, bool]:
+    if distinctive:
+        hits = sum(1 for token in distinctive if _contains_term(listing_title, token))
+        if not hits:
+            return 0, False
+        return round(60 * hits / len(distinctive)), True
+    if generic and all(_contains_term(listing_title, token) for token in generic):
+        return 60, True
+    return 0, False
+
+
+def _has_skill(text: str, name: str) -> bool:
+    return _contains_term(text, _loose(name))
+
+
+def _skill_overlap(job: dict, skills: list[str]) -> tuple[int, int, list[str], list[str]]:
+    wanted = normalize_skills(skills)
+    job_skills = normalize_skills(job.get("skills") or [])
+    job_keys = {item.lower() for item in job_skills}
+    title = _loose(job.get("title") or "")
+    description = _loose(job.get("description") or "")
+    matched: list[str] = []
+    missing: list[str] = []
+    points = 0
+    for skill in wanted:
+        key = skill.lower()
+        names = [key, *SKILL_RELATED.get(key, set())]
+        in_listed = any(name in job_keys for name in names)
+        in_title = any(_has_skill(title, name) for name in names)
+        in_description = any(_has_skill(description, name) for name in names)
+        if in_listed or in_title or in_description:
+            matched.append(skill)
+            points += 2 if in_listed or in_title else 1
+        else:
+            missing.append(skill)
+    return points, max(len(wanted) * 2, 1), matched, missing
+
+
+def _word_overlap(listing_title: str, listing_description: str, words: list[str]) -> tuple[int, int]:
+    points = 0
+    hits = 0
+    for word in words:
+        if _contains_term(listing_title, word):
+            points += 2
+            hits += 1
+        elif _contains_term(listing_description, word):
+            points += 1
+            hits += 1
+    return points, hits
+
+
+def recommend_by_text(
+    jobs: list[dict],
+    *,
+    job_title: str = "",
+    description: str = "",
+    limit: int = DEFAULT_LIMIT,
+) -> tuple[list[dict], list[str]]:
+    """Rank listings by a job title and description sent from the frontend."""
+    title = (job_title or "").strip()
+    body = (description or "").strip()
+    if not title and not body:
+        return [], []
+    distinctive, generic = _title_tokens(title) if title else ([], [])
+    skills = skills_from_text(title, body)
+    words = _content_words(body, _skill_keys(skills)) if body else []
+    if not distinctive and not generic and not skills and not words:
+        return [], skills
+
+    has_title = bool(distinctive or generic)
+    has_body = bool(skills or words)
+    ranked: list[dict] = []
+    for job in jobs:
+        listing_title = _role_text(job.get("title") or "")
+        listing_description = _role_text(job.get("description") or "")
+        title_points, title_hit = _title_points(listing_title, distinctive, generic) if has_title else (0, False)
+        matched: list[str] = []
+        missing: list[str] = []
+        description_points = 0
+        skill_hits = 0
+        word_hits = 0
+        if has_body:
+            if skills and words:
+                skill_budget, word_budget = 30, 10
+            elif skills:
+                skill_budget, word_budget = 40, 0
+            else:
+                skill_budget, word_budget = 0, 40
+            if skills:
+                points, max_points, matched, missing = _skill_overlap(job, skills)
+                skill_hits = len(matched)
+                description_points += round(skill_budget * points / max_points)
+            if words:
+                word_points, word_hits = _word_overlap(listing_title, listing_description, words)
+                description_points += round(word_budget * word_points / (len(words) * 2))
+        if has_title and has_body:
+            score = title_points + description_points
+        elif has_title:
+            score = round(title_points * 100 / 60) if title_points else 0
+        else:
+            score = round(description_points * 100 / 40) if description_points else 0
+        if score <= 0 or not (title_hit or skill_hits or (not skills and word_hits >= 2)):
+            continue
+        ranked.append(
+            {
+                **job,
+                "match": {
+                    "score": min(100, score),
+                    "matched_skills": matched,
+                    "missing_skills": missing,
+                    "title_match": title_hit,
+                },
+            }
+        )
+    ranked.sort(key=lambda row: (-row["match"]["score"], row.get("daysAgo") or 0, row.get("title") or ""))
+    return ranked[: _clamp_limit(limit)], skills

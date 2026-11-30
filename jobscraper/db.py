@@ -1492,10 +1492,15 @@ def _raw_descriptions_by_id(ids: list[int]) -> dict[int, object]:
         return found
 
 
-def load_jobs() -> list[dict]:
+def load_jobs(description_chars: int = 800) -> list[dict]:
     load_jobs.last_error = None
     if not mysql_configured():
         return []
+    try:
+        preview = int(description_chars)
+    except (TypeError, ValueError):
+        preview = 800
+    preview = max(200, min(preview, 8000))
     try:
         conn = get_conn()
         if conn is None:
@@ -1504,11 +1509,13 @@ def load_jobs() -> list[dict]:
             # raw_description stays off this query. It is a LONGTEXT, and loading it
             # for every row stalls MySQL. Description here is only a short preview;
             # the jobs API replaces it with the full column for the rows it returns.
+            # Title-and-description recommend asks for a longer preview so the
+            # posting body can be ranked, not only the opening lines.
             cur.execute(
                 f"SELECT id AS api_id, "
                 f"COALESCE(NULLIF(source_id, ''), public_id, CAST(id AS CHAR)) AS id, "
                 f"title, company, skills, state, location, platform, "
-                f"days_ago, url, LEFT(description, 800) AS description, "
+                f"days_ago, url, LEFT(description, {preview}) AS description, "
                 f"job_type, work_model, experience_level, "
                 f"years_experience, h1b_sponsorship, clearance_required, us_citizen_required, "
                 f"salary_min, salary_max, posted_at, e_verified, e_verify_name "
