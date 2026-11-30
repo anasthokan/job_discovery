@@ -39,6 +39,7 @@ JOBS_TABLE = "jobs"
 RUNS_TABLE = "job_discovery_scrape_runs"
 EVERIFY_TABLE = "job_discovery_everify_employers"
 H1B_TABLE = "job_discovery_h1b_sponsors"
+ELLIS_TABLE = "job_discovery_ellis_sponsors"
 CANDIDATES_TABLE = "job_discovery_candidates"
 
 CREATE_JOBS_SQL = f"""
@@ -107,6 +108,22 @@ CREATE TABLE IF NOT EXISTS {H1B_TABLE} (
   last_fiscal_year SMALLINT NOT NULL,
   PRIMARY KEY (name_key),
   KEY idx_jd_h1b_last_year (last_fiscal_year)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+"""
+
+CREATE_ELLIS_SQL = f"""
+CREATE TABLE IF NOT EXISTS {ELLIS_TABLE} (
+  name_key VARCHAR(255) NOT NULL,
+  employer VARCHAR(512) NOT NULL,
+  slug VARCHAR(255) NOT NULL DEFAULT '',
+  h1b_filings INT UNSIGNED NOT NULL,
+  perm_filings INT UNSIGNED NOT NULL DEFAULT 0,
+  first_fiscal_year SMALLINT NOT NULL DEFAULT 0,
+  last_fiscal_year SMALLINT NOT NULL DEFAULT 0,
+  ellis_url VARCHAR(512) NOT NULL DEFAULT '',
+  updated_at DATETIME(6) NOT NULL,
+  PRIMARY KEY (name_key),
+  KEY idx_jd_ellis_employer (employer)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 """
 
@@ -428,6 +445,7 @@ def init_db() -> bool:
             cur.execute(CREATE_RUNS_SQL)
             cur.execute(CREATE_EVERIFY_SQL)
             cur.execute(CREATE_H1B_SQL)
+            cur.execute(CREATE_ELLIS_SQL)
             cur.execute(CREATE_CANDIDATES_SQL)
             _ensure_job_columns(cur)
             from jobscraper.sources import ensure_sources
@@ -2276,6 +2294,123 @@ def h1b_search_rows(company: str) -> list[dict]:
             except Exception:
                 close_conn()
     return []
+
+
+def _ensure_ellis_table(cur) -> None:
+    cur.execute(CREATE_ELLIS_SQL)
+
+
+def save_ellis_sponsors(rows: list[dict]) -> int:
+    """Upsert Ellis employers that have at least one past H-1B filing."""
+    from datetime import datetime, timezone
+
+    if not rows or not mysql_configured():
+        return 0
+    conn = get_conn()
+    if conn is None:
+        return 0
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    payload = []
+    for row in rows:
+        filings = int(row.get("h1b_filings") or row.get("approvals") or 0)
+        employer = str(row.get("employer") or "").strip()
+        key = str(row.get("name_key") or "").strip()
+        if not key:
+            from jobscraper.everify import normalize_name
+
+            key = normalize_name(employer)[:255]
+        if not key or not employer or filings <= 0:
+            continue
+        payload.append(
+            (
+                key[:255],
+                employer[:512],
+                str(row.get("slug") or "")[:255],
+                filings,
+                int(row.get("perm_filings") or 0),
+                int(row.get("first_fiscal_year") or 0),
+                int(row.get("last_fiscal_year") or 0),
+                str(row.get("ellis_url") or "")[:512],
+                now,
+            )
+        )
+    if not payload:
+        return 0
+    try:
+        with conn.cursor() as cur:
+            _ensure_ellis_table(cur)
+            cur.executemany(
+                f"INSERT INTO {ELLIS_TABLE} "
+                "(name_key, employer, slug, h1b_filings, perm_filings, "
+                "first_fiscal_year, last_fiscal_year, ellis_url, updated_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE "
+                "employer = VALUES(employer), slug = VALUES(slug), "
+                "h1b_filings = VALUES(h1b_filings), perm_filings = VALUES(perm_filings), "
+                "first_fiscal_year = VALUES(first_fiscal_year), "
+                "last_fiscal_year = VALUES(last_fiscal_year), "
+                "ellis_url = VALUES(ellis_url), updated_at = VALUES(updated_at)",
+                payload,
+            )
+        return len(payload)
+    except Exception:
+        log.exception("Ellis H-1B rows were not saved")
+        close_conn()
+        return 0
+
+
+def load_ellis_sponsors(company: str) -> list[dict]:
+    """Saved Ellis rows whose name contains this company."""
+    from jobscraper.everify import normalize_name
+
+    needle = re.sub(r"[%_\\]", "", (company or "").strip())
+    key = normalize_name(needle)
+    if len(needle) < 2 and len(key) < 2:
+        return []
+    if not mysql_configured():
+        return []
+    conn = get_conn()
+    if conn is None:
+        return []
+    try:
+        like = f"%{needle}%"
+        key_like = f"%{key}%" if len(key) >= 2 else like
+        with conn.cursor() as cur:
+            _ensure_ellis_table(cur)
+            cur.execute(
+                f"SELECT name_key, employer, slug, h1b_filings, perm_filings, "
+                f"first_fiscal_year, last_fiscal_year, ellis_url "
+                f"FROM {ELLIS_TABLE} "
+                f"WHERE employer LIKE %s OR name_key LIKE %s",
+                (like, key_like),
+            )
+            found = list(cur.fetchall() or [])
+        rows = []
+        for row in found:
+            filings = int(row.get("h1b_filings") or 0)
+            slug = str(row.get("slug") or "").strip()
+            rows.append(
+                {
+                    "name_key": row.get("name_key") or "",
+                    "employer": row.get("employer") or "",
+                    "slug": slug or None,
+                    "approvals": filings,
+                    "h1b_filings": filings,
+                    "perm_filings": int(row.get("perm_filings") or 0),
+                    "denials": 0,
+                    "first_fiscal_year": int(row.get("first_fiscal_year") or 0),
+                    "last_fiscal_year": int(row.get("last_fiscal_year") or 0),
+                    "h1b_sponsor": "yes" if filings > 0 else "no",
+                    "ellis_url": row.get("ellis_url") or "",
+                    "source": "https://www.ellis.com/visa-sponsors?sort=h1b",
+                    "trade_name": None,
+                }
+            )
+        return rows
+    except Exception:
+        log.exception("Ellis H-1B rows were not loaded")
+        close_conn()
+        return []
 
 
 def h1b_count() -> int:

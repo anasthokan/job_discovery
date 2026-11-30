@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "H-1B Checker",
-    "description": "USCIS H-1B Employer Checker.\n\nGive this collection to the frontend developer for `/tools/h1b`.\n\nProduction base URL is the collection variable `baseUrl` (http://74.208.184.175:517). For local, change it to http://127.0.0.1:9001.\n\nNo auth. No request body. GET only.\n\nSearch button: GET /api/h1b/search\nDropdown: GET /api/h1b/filters\n\nSend dropdown `value`, not the visible label.\n\nfiscal_year: All | 2009 | 2010 | ... | 2023\n\nThere is no state or industry dropdown. The stored USCIS file has employer, approvals, denials, and the first and last fiscal year.\n\nAll means FY2009–FY2023. A specific year keeps employers whose approval span includes that year. It is not a separate approval count for that year. Read `fiscal_year_note`.\n\nh1b_sponsor: yes | no | unknown\nunknown means the employer table is not loaded. no means the name was checked and did not match. no is not proof the employer never sponsored.",
+    "description": "Ezy Lens H-1B check. Data comes from Ellis (https://www.ellis.com/visa-sponsors?sort=h1b).\n\nGive this collection to the frontend developer for the Ezy Lens H-1B panel.\n\nProduction base URL is the collection variable `baseUrl` (http://74.208.184.175:517). For local, change it to http://127.0.0.1:9001.\n\nNo auth. No request body. GET only.\n\nEzy Lens calls GET /api/h1b/search?company=GE%20Vernova\nSame answer, one company: GET /api/h1b/lookup?company=GE%20Vernova\n\nShow data.h1b_likely and data.message. Do not show the old USCIS line.\n\nh1b_likely true means Ellis has a past H-1B filing for this company. false means it does not.\nh1b_sponsor is yes when h1b_likely is true, and no when it is false.\n\nMatched employers are also saved in MySQL table job_discovery_ellis_sponsors.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -56,7 +56,7 @@
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/api/h1b/search?company=Google&fiscal_year=All&limit=25&offset=0",
-            "description": "This is the Search H-1B Database button.\n\nUI mapping:\n- Employer Legal Name or Company Keyword -> company\n- Fiscal Year FY2009–FY2023 -> All\n\nShow data.message under the button.\nEach result: employer, approvals, denials, first_fiscal_year, last_fiscal_year, h1b_sponsor.\n\nA result h1b_sponsor is yes. The employer is in the USCIS file because it has at least one approval."
+            "description": "Ezy Lens H-1B panel. Pass the company name from the job.\n\nShow:\n- data.h1b_likely as H-1B likely true or H-1B likely false\n- data.message under that line\n- data.employer and data.h1b_filings when h1b_likely is true\n\nHide the old label \"USCIS approvals, FY2009\u2013FY2023\" and \"No H-1B match\".\n\nfiscal_year can be omitted. All is the default."
           },
           "response": [],
           "event": [
@@ -73,12 +73,13 @@
                   "    pm.expect(data.ok).to.eql(true);",
                   "    pm.expect(data.company).to.eql('Google');",
                   "    pm.expect(data.fiscal_year).to.eql('All');",
-                  "    pm.expect(data.fiscal_year_label).to.eql('FY2009–FY2023');",
+                  "    pm.expect(data.fiscal_year_label).to.eql('Ellis visa sponsors');",
                   "    pm.expect(data.fiscal_year_applied).to.eql(false);",
                   "    pm.expect(data).to.have.property('fiscal_year_note');",
                   "    pm.expect(data).to.have.property('database_ready');",
                   "    pm.expect(data).to.have.property('message');",
-                  "    pm.expect(data).to.have.property('h1b_sponsor');",
+                  "    pm.expect(data).to.have.property('h1b_likely');",
+                  "    pm.expect(data.h1b_sponsor).to.eql(data.h1b_likely ? 'yes' : 'no');",
                   "    pm.expect(data).to.have.property('results');",
                   "    pm.expect(data.limit).to.eql(25);",
                   "    pm.expect(data.offset).to.eql(0);",
@@ -145,7 +146,7 @@
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/api/h1b/search?company=NotARealCompanyXYZ&fiscal_year=All&limit=25&offset=0",
-            "description": "When database_ready is true and total is 0, h1b_sponsor is no.\nShow data.message. Do not treat no as proof the employer never sponsored."
+            "description": "No Ellis match. h1b_likely is false, h1b_sponsor is no, total is 0.\nShow data.message: H-1B likely false."
           },
           "response": []
         }
@@ -211,7 +212,7 @@
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/api/h1b/lookup?company=Microsoft",
-            "description": "Optional. The Checker screen should call /api/h1b/search, not this.\n\nh1b_sponsor is yes, no, or unknown. unknown means the employer table is not loaded. no means the name was checked and did not match."
+            "description": "Same H-1B likely answer for one company. Ezy Lens can call this instead of /api/h1b/search.\n\nh1b_likely is true or false. message is the sentence to show. employer and h1b_filings are set when true."
           },
           "response": []
         }
@@ -226,7 +227,7 @@
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/api/h1b/status",
-            "description": "employers is how many sponsor rows are loaded. 0 means search will return database_ready false and h1b_sponsor unknown."
+            "description": "source is the Ellis visa-sponsors page. employers is the older USCIS table count and is not the Ezy Lens answer."
           },
           "response": [],
           "event": [

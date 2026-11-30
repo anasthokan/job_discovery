@@ -1,0 +1,126 @@
+{
+  "info": {
+    "name": "Ezy Lens",
+    "description": "Ezy Lens H-1B panel.\n\nGive this collection to the frontend developer.\n\nThe Look up box sends the company name. H-1B on the panel comes from Ellis.\n\nLocal base URL is the collection variable baseUrl: http://127.0.0.1:9001\nProduction: http://74.208.184.175:517\n\nNo auth. No body. GET only.\n\nGET /api/ezy-lens?company=Microsoft\n\nShow data.label and data.message.\nh1b_likely true means Ellis has a past H-1B filing for that company.\nh1b_likely false means Ellis has no past H-1B filing.\n\nDo not show the old USCIS line.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:9001"
+    },
+    {
+      "key": "company",
+      "value": "Microsoft"
+    }
+  ],
+  "item": [
+    {
+      "name": "Ezy Lens lookup",
+      "item": [
+        {
+          "name": "Look up company",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/ezy-lens?company={{company}}",
+            "description": "This is the Ezy Lens Look up call.\n\nChange the collection variable company, or edit the query param, then Send.\n\nUI:\n- data.label -> H-1B likely true or H-1B likely false\n- data.message -> sentence under the badge\n- data.employer -> Ellis legal name, when h1b_likely is true\n- data.h1b_filings -> past H-1B filings on Ellis\n- data.h1b_sponsor -> yes when likely is true, no when false"
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('Ezy Lens shape', function () {",
+                  "    pm.expect(data.ok).to.eql(true);",
+                  "    pm.expect(data.company).to.eql(pm.collectionVariables.get('company'));",
+                  "    pm.expect(data.h1b_likely).to.be.a('boolean');",
+                  "    pm.expect(data.label).to.eql(data.h1b_likely ? 'H-1B likely true' : 'H-1B likely false');",
+                  "    pm.expect(data.h1b_sponsor).to.eql(data.h1b_likely ? 'yes' : 'no');",
+                  "    pm.expect(data.source).to.eql('https://www.ellis.com/visa-sponsors?sort=h1b');",
+                  "    pm.expect(data).to.have.property('message');",
+                  "    pm.expect(data).to.have.property('employer');",
+                  "    pm.expect(data).to.have.property('h1b_filings');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Microsoft likely true",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/ezy-lens?company=Microsoft",
+            "description": "Example with a company Ellis has sponsored. h1b_likely is true. Show data.label and data.message."
+          },
+          "response": []
+        },
+        {
+          "name": "No past H-1B",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/ezy-lens?company=NotARealCompanyXYZ",
+            "description": "Ellis has no past H-1B filing. h1b_likely is false and h1b_sponsor is no. Show data.label."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('likely false', function () {",
+                  "    pm.expect(data.h1b_likely).to.eql(false);",
+                  "    pm.expect(data.label).to.eql('H-1B likely false');",
+                  "    pm.expect(data.h1b_sponsor).to.eql('no');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Errors",
+      "item": [
+        {
+          "name": "Company too short returns 422",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/ezy-lens?company=G",
+            "description": "company must be at least 2 characters. Show response.detail."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 422', function () {",
+                  "    pm.response.to.have.status(422);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

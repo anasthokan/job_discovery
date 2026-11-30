@@ -1567,14 +1567,13 @@ def everify_refresh():
 def h1b_status():
     return {
         "ok": True,
-        "source": "https://www.uscis.gov/archive/h-1b-employer-data-hub-files",
+        "source": "https://www.ellis.com/visa-sponsors?sort=h1b",
         "fiscal_years": "2009-2023",
         "employers": h1b_count() if mysql_configured() else 0,
         "note": (
-            "Employers with at least one USCIS H-1B approval in FY2009–FY2023. "
-            "The list loads on startup when the table is empty. "
-            "A name in the table is h1b_sponsor yes. A name that is not is no, "
-            "which is not proof the employer never sponsored."
+            "Ezy Lens reads H-1B history from Ellis. "
+            "h1b_likely is true when Ellis shows a past H-1B filing for that company, and false when it does not. "
+            "Saved job rows still use the USCIS FY2009–FY2023 file loaded on startup."
         ),
     }
 
@@ -1608,6 +1607,27 @@ def h1b_lookup(company: str = Query(..., min_length=2)):
     from jobscraper.h1b_sponsors import lookup
 
     return {"ok": True, "company": company, **lookup(company)}
+
+
+@app.get("/api/ezy-lens")
+def ezy_lens(company: str = Query(..., min_length=2, description="Company name from the job or the Look up box")):
+    """Ezy Lens H-1B panel. The frontend sends a company name. The answer comes from Ellis."""
+    from jobscraper.h1b_sponsors import lookup
+
+    found = lookup(company)
+    likely = bool(found["h1b_likely"])
+    return {
+        "ok": True,
+        "company": company.strip(),
+        "h1b_likely": likely,
+        "label": "H-1B likely true" if likely else "H-1B likely false",
+        "h1b_sponsor": "yes" if likely else "no",
+        "employer": found.get("employer"),
+        "h1b_filings": found.get("h1b_filings") or 0,
+        "message": found.get("message"),
+        "source": "https://www.ellis.com/visa-sponsors?sort=h1b",
+        "ellis_url": found.get("ellis_url"),
+    }
 
 
 @app.get("/api/recommend")

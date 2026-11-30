@@ -87,11 +87,8 @@ def _tokens(value: str) -> list[str]:
     return _TOKEN.findall(str(value or "").lower())
 
 
-def brand_key(value: str) -> str:
-    """Short name used to match a job's company to a legal petitioner.
-
-    'AMAZON.COM SERVICES LLC' and a posting at 'Amazon Web Services (AWS)' share 'amazon'.
-    """
+def brand_tokens(value: str) -> list[str]:
+    """Significant name tokens, with a trailing Inc/LLC/Services stripped off."""
     text = re.sub(r"\([^)]*\)", " ", str(value or ""))
     tokens = _tokens(text)
     while len(tokens) > 1 and tokens[-1] in _CORP_TAILS | _BUSINESS_TAILS:
@@ -100,7 +97,15 @@ def brand_key(value: str) -> str:
         tokens.pop()
     while tokens and tokens[0] == "the":
         tokens.pop(0)
-    return "".join(tokens)
+    return tokens
+
+
+def brand_key(value: str) -> str:
+    """Short name used to match a job's company to a legal petitioner.
+
+    'AMAZON.COM SERVICES LLC' and a posting at 'Amazon Web Services (AWS)' share 'amazon'.
+    """
+    return "".join(brand_tokens(value))
 
 
 def sponsor_keys(name: str) -> list[str]:
@@ -342,12 +347,6 @@ def resolve_fiscal_year(value: str) -> str:
     raise ValueError(f"Unknown fiscal year. Use one of: {allowed}.")
 
 
-YEAR_NOTE = (
-    "A fiscal year keeps employers whose stored approval span includes that year. "
-    "This table does not store a separate approval count for each year."
-)
-
-
 def year_matches(row: dict, fiscal_year: str) -> bool:
     if fiscal_year == "All":
         return True
@@ -382,87 +381,57 @@ def sponsor_result(row: dict) -> dict:
     }
 
 
-def _search_message(ready: bool, total: int, fiscal_year: str) -> str:
-    if not ready:
-        return "USCIS H-1B employer list is not loaded yet."
-    where = f" for FY{fiscal_year}" if fiscal_year != "All" else ""
-    if total == 0:
-        return (
-            f"No USCIS H-1B approval matched this company name{where}. "
-            "That is not a confirmed No — legal names often differ, and this file covers FY2009–FY2023."
-        )
-    if fiscal_year == "All":
-        return "At least one matched employer has a USCIS H-1B approval in fiscal years 2009–2023."
-    return (
-        f"At least one matched employer has an approval span that includes FY{fiscal_year}. "
-        "The span is first through last fiscal year, not a count for that year alone."
-    )
-
-
 def lookup(company: str) -> dict:
-    from jobscraper.db import h1b_count, h1b_index
+    """Ezy Lens company check. Past Ellis H-1B filings mean h1b_likely true."""
+    from jobscraper.ellis_h1b import ellis_h1b
 
-    empty = {
-        "h1b_sponsor": "unknown",
-        "employer": None,
-        "approvals": None,
-        "denials": None,
-        "first_fiscal_year": None,
-        "last_fiscal_year": None,
+    found = ellis_h1b(company)
+    top = (found.get("results") or [None])[0] or {}
+    return {
+        "h1b_likely": bool(found["h1b_likely"]),
+        "h1b_sponsor": found["h1b_sponsor"],
+        "employer": found.get("employer"),
+        "approvals": top.get("h1b_filings"),
+        "denials": 0 if found.get("employer") else None,
+        "h1b_filings": found.get("h1b_filings") or 0,
+        "first_fiscal_year": top.get("first_fiscal_year"),
+        "last_fiscal_year": top.get("last_fiscal_year"),
+        "source": found["source"],
+        "ellis_url": found.get("ellis_url"),
+        "message": found["message"],
     }
-    index = h1b_index()
-    if h1b_count() <= 0 and not index:
-        return empty
-    row = match_sponsor(company, index)
-    if not row:
-        return {**empty, "h1b_sponsor": "no"}
-    return sponsor_result(row)
 
 
 def search(company: str, fiscal_year: str = "All", limit: int = 25, offset: int = 0) -> dict:
-    from jobscraper.db import h1b_count, h1b_index, h1b_search_rows
+    """Ezy Lens and the H-1B checker. Past Ellis filings set h1b_likely."""
+    from jobscraper.ellis_h1b import ellis_h1b
 
     year = resolve_fiscal_year(fiscal_year)
-    loaded = h1b_search_rows(company)
-    matched = []
-    seen = set()
-    for row in loaded:
-        employer = row.get("employer") or ""
-        if not name_matches(company, employer):
-            continue
-        if not year_matches(row, year):
-            continue
-        result = sponsor_result(row)
-        key = normalize_name(result["employer"])
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        matched.append(result)
-    index = h1b_index()
-    branded = match_sponsor(company, index) if index else None
-    if branded and year_matches(branded, year):
-        result = sponsor_result(branded)
-        key = normalize_name(result["employer"])
-        if key and key not in seen:
-            matched.append(result)
-    matched.sort(key=lambda item: (-item["approvals"], item["employer"].lower()))
-    page = matched[offset : offset + limit]
-    employers = h1b_count()
-    ready = employers > 0 or bool(index)
-    summary = "unknown" if not ready else ("yes" if matched else "no")
+    found = ellis_h1b(company, year)
+    past = list(found.get("results") or [])
+    page = past[offset : offset + limit]
+    likely = bool(found["h1b_likely"])
     return {
         "ok": True,
         "company": company.strip(),
         "fiscal_year": year,
-        "fiscal_year_label": "FY2009–FY2023" if year == "All" else f"FY{year}",
+        "fiscal_year_label": "Ellis visa sponsors" if year == "All" else f"FY{year}",
         "fiscal_year_applied": year != "All",
-        "fiscal_year_note": YEAR_NOTE,
-        "database_ready": ready,
+        "fiscal_year_note": (
+            "H-1B likely is true when Ellis shows a past H-1B filing for this company name. "
+            "It is false when Ellis has no matching past H-1B filing."
+        ),
+        "database_ready": not found.get("unavailable"),
         "count": len(page),
-        "total": len(matched),
+        "total": int(found.get("total") or 0),
         "limit": limit,
         "offset": offset,
-        "h1b_sponsor": summary,
-        "message": _search_message(ready, len(matched), year),
+        "h1b_likely": likely,
+        "h1b_sponsor": "yes" if likely else "no",
+        "source": found["source"],
+        "ellis_url": found.get("ellis_url"),
+        "employer": found.get("employer"),
+        "h1b_filings": found.get("h1b_filings") or 0,
+        "message": found["message"],
         "results": page,
     }
