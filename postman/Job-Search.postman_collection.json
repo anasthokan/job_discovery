@@ -1,0 +1,133 @@
+{
+  "info": {
+    "name": "Job Search",
+    "description": "Search cached jobs by title and description.\n\nBase URL: http://127.0.0.1:9001\nProduction: http://74.208.184.175:517\nNo auth.\n\nGET /api/jobs/search\n\nq is the search box. Every word must appear in the job title or the job description.\n\ntitle words must appear in the job title. description words must appear in the job description. Send both when the screen has both fields.\n\nJobs with the words in the title are listed first. match.in_title and match.in_description say where the words were found.\n\nPOST /api/jobs/search is the same call when the description is long.\n\nlimit is the page size (max 200). Read the next page while pagination.has_next is true.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:9001"
+    },
+    {
+      "key": "q",
+      "value": "Graphic Designer"
+    },
+    {
+      "key": "title",
+      "value": "Graphic Designer"
+    },
+    {
+      "key": "description",
+      "value": "Photoshop, Canva"
+    },
+    {
+      "key": "days",
+      "value": "30"
+    }
+  ],
+  "item": [
+    {
+      "name": "Search",
+      "item": [
+        {
+          "name": "Search box",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/jobs/search?q={{q}}&state=All&platform=All&days={{days}}&limit=20&page=1",
+            "description": "Dashboard search box.\n\nChange the collection variable q, then Send.\n\nmatched_on is title_and_description. Each job has match.in_title and match.in_description."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('search box matches title and description', function () {",
+                  "    pm.expect(data.ok).to.eql(true);",
+                  "    pm.expect(data.matched_on).to.eql('title_and_description');",
+                  "    pm.expect(data.q).to.eql(pm.collectionVariables.get('q'));",
+                  "    pm.expect(data.jobs).to.be.an('array');",
+                  "    pm.expect(data.pagination.page).to.eql(1);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Title and description",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/jobs/search?title={{title}}&description={{description}}&state=All&platform=All&days={{days}}&limit=20&page=1",
+            "description": "Both fields. A job is kept only when the title words are in the job title and the description words are in the job description."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('title and description are both required', function () {",
+                  "    pm.expect(data.ok).to.eql(true);",
+                  "    pm.expect(data.matched_on).to.eql('title_and_description');",
+                  "    pm.expect(data.title).to.eql(pm.collectionVariables.get('title'));",
+                  "    pm.expect(data.description).to.eql(pm.collectionVariables.get('description'));",
+                  "    pm.expect(data.jobs).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Long description",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"{{title}}\",\n  \"description\": \"{{description}}\",\n  \"state\": \"All\",\n  \"platform\": \"All\",\n  \"days\": {{days}},\n  \"limit\": 20,\n  \"page\": 1\n}"
+            },
+            "url": "{{baseUrl}}/api/jobs/search",
+            "description": "Same search as GET. Use this when the description is too long for a query string."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('posted title and description', function () {",
+                  "    pm.expect(data.ok).to.eql(true);",
+                  "    pm.expect(data.matched_on).to.eql('title_and_description');",
+                  "    pm.expect(data.jobs).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

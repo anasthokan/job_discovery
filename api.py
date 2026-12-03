@@ -62,6 +62,7 @@ from jobscraper.recommend import (
     recommend_by_text,
     recommend_jobs,
 )
+from jobscraper.search import search_jobs, tokens as search_tokens
 from jobscraper.resume_parser import ResumeParseError, parse_resume_bytes, parse_resume_text
 from jobscraper.sources import list_sources, set_source_status
 from jobscraper.db import (
@@ -1176,6 +1177,7 @@ def health():
         "ok": True,
         "service": "job-discovery",
         "jobs_list": True,
+        "jobs_search": True,
         "jobs_recommend": True,
         "usajobs_agencies": True,
         "usajobs_series": True,
@@ -1415,6 +1417,192 @@ def get_jobs(
     elif total == 0 and mysql_configured():
         payload["stored"] = mysql_job_count()
     return payload
+
+
+class JobSearchRequest(BaseModel):
+    q: str = Field("", description="Search box text. Each word must appear in the title or the description.")
+    title: str = Field("", description="Words that must appear in the job title.")
+    description: str = Field("", description="Words that must appear in the job description.")
+    state: str = "All"
+    platform: str = "All"
+    days: int = Field(30, ge=0)
+    city: str = ""
+    e_verified: str = ""
+    work_model: str = ""
+    job_type: str = ""
+    experience_level: str = ""
+    h1b_sponsorship: str = ""
+    clearance_required: str = ""
+    us_citizen_required: str = ""
+    years: int | None = Field(None, ge=0, le=40)
+    limit: int | None = Field(None, ge=1, le=200)
+    offset: int = Field(0, ge=0)
+    page: int | None = Field(None, ge=1)
+
+
+_SEARCH_REQUIRED = (
+    "Send q, title, or description. "
+    "Words in q must appear in the job title or the job description. "
+    "Words in title must appear in the job title. "
+    "Words in description must appear in the job description."
+)
+
+
+def _search_jobs_payload(
+    *,
+    q: str,
+    title: str,
+    description: str,
+    state: str,
+    platform: str,
+    days: int,
+    city: str,
+    e_verified: str,
+    work_model: str,
+    job_type: str,
+    experience_level: str,
+    h1b_sponsorship: str,
+    clearance_required: str,
+    us_citizen_required: str,
+    years: int | None,
+    limit: int | None,
+    offset: int,
+    page: int | None,
+) -> dict:
+    q = (q or "").strip()[:500]
+    title = (title or "").strip()[:300]
+    description = (description or "").strip()[:20000]
+    if not search_tokens(q) and not search_tokens(title) and not search_tokens(description):
+        raise HTTPException(status_code=400, detail=_SEARCH_REQUIRED)
+    pool = load_jobs(4000)
+    jobs = filter_jobs(pool, [], state, platform, days, city)
+    wanted = e_verified.strip().lower()
+    wanted = {"yes": "true", "no": "false", "1": "true", "0": "false"}.get(wanted, wanted)
+    if wanted in {"true", "false", "unknown"}:
+        jobs = [job for job in jobs if (job.get("e_verified") or "unknown") == wanted]
+    jobs = apply_listing_filters(
+        jobs,
+        work_model=work_model,
+        job_type=job_type,
+        experience_level=experience_level,
+        h1b_sponsorship=h1b_sponsorship,
+        clearance_required=clearance_required,
+        us_citizen_required=us_citizen_required,
+        years=years,
+    )
+    matched = search_jobs(jobs, query=q, title=title, description=description)
+    limit, offset = _resolve_jobs_window(limit, offset, page)
+    page_rows = _page(matched, limit, offset)
+    total = len(matched)
+    hint = None
+    if not pool:
+        hint = _empty_cache_hint()
+    elif not matched:
+        hint = "No listings matched this title and description."
+    if q and (title or description):
+        matched_on = "title_and_description"
+    elif title and description:
+        matched_on = "title_and_description"
+    elif title:
+        matched_on = "title"
+    elif description:
+        matched_on = "description"
+    else:
+        matched_on = "title_and_description"
+    payload = {
+        "ok": True,
+        "matched_on": matched_on,
+        "jobs": _with_time_ago(page_rows),
+        "count": len(page_rows),
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "pagination": _pagination(total, limit, offset),
+        "hint": hint,
+        "source": "mysql" if mysql_configured() else "json",
+        **cache_meta(),
+    }
+    if q:
+        payload["q"] = q
+    if title:
+        payload["title"] = title
+    if description:
+        payload["description"] = description
+    db_error = getattr(load_jobs_mysql, "last_error", None)
+    if db_error:
+        payload["mysql_error"] = db_error
+        payload["stored"] = mysql_job_count()
+    elif total == 0 and mysql_configured():
+        payload["stored"] = mysql_job_count()
+    return payload
+
+
+@app.get("/api/jobs/search", summary="Search listings by job title and description")
+def search_jobs_get(
+    q: str = Query("", description="Search box text. Each word must appear in the title or the description."),
+    title: str = Query("", description="Words that must appear in the job title."),
+    description: str = Query("", description="Words that must appear in the job description."),
+    state: str = Query("All"),
+    platform: str = Query("All"),
+    days: int = Query(30),
+    city: str = Query(""),
+    e_verified: str = Query("", description="true, false, unknown, or empty for all"),
+    work_model: str = Query("", description="Comma-separated: remote, hybrid, onsite"),
+    job_type: str = Query("", description="Comma-separated: fulltime, contract, parttime, internship"),
+    experience_level: str = Query(""),
+    h1b_sponsorship: str = Query("", description="yes or no"),
+    clearance_required: str = Query("", description="yes or no"),
+    us_citizen_required: str = Query("", description="yes or no"),
+    years: int | None = Query(None, ge=0, le=40),
+    limit: int | None = Query(None, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    page: int | None = Query(None, ge=1),
+):
+    return _search_jobs_payload(
+        q=q,
+        title=title,
+        description=description,
+        state=state,
+        platform=platform,
+        days=days,
+        city=city,
+        e_verified=e_verified,
+        work_model=work_model,
+        job_type=job_type,
+        experience_level=experience_level,
+        h1b_sponsorship=h1b_sponsorship,
+        clearance_required=clearance_required,
+        us_citizen_required=us_citizen_required,
+        years=years,
+        limit=limit,
+        offset=offset,
+        page=page,
+    )
+
+
+@app.post("/api/jobs/search", summary="Search listings by job title and description")
+def search_jobs_post(body: JobSearchRequest):
+    """Same search as GET. Use this when the description is too long for a query string."""
+    return _search_jobs_payload(
+        q=body.q,
+        title=body.title,
+        description=body.description,
+        state=body.state,
+        platform=body.platform,
+        days=body.days,
+        city=body.city,
+        e_verified=body.e_verified,
+        work_model=body.work_model,
+        job_type=body.job_type,
+        experience_level=body.experience_level,
+        h1b_sponsorship=body.h1b_sponsorship,
+        clearance_required=body.clearance_required,
+        us_citizen_required=body.us_citizen_required,
+        years=body.years,
+        limit=body.limit,
+        offset=body.offset,
+        page=body.page,
+    )
 
 
 @app.get("/api/usajobs/agencies")
@@ -1683,6 +1871,24 @@ def recommend_contract():
                     "city": "",
                     "limit": 50,
                     "offset": 0,
+                    "page": 1,
+                },
+            },
+            "search": {
+                "method": "GET",
+                "path": "/api/jobs/search",
+                "example": (
+                    "/api/jobs/search?q=Graphic%20Designer"
+                    "&state=All&platform=All&days=30&limit=20&page=1"
+                ),
+                "query": {
+                    "q": "Graphic Designer Photoshop",
+                    "title": "Graphic Designer",
+                    "description": "Photoshop, Canva",
+                    "state": "All",
+                    "platform": "All",
+                    "days": 30,
+                    "limit": 20,
                     "page": 1,
                 },
             },

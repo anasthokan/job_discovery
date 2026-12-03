@@ -13,9 +13,10 @@ Related APIs: `RESUME_API.md`, `ATS_API.md`, `CV_API.md`, `CONVERT_API.md`, `EVE
 ## What it does
 
 1. **Listings** — return US job listings (title, company, skills, description, job_type, location, board, apply URL)
-2. **Scrape** — refresh from public job boards and **upsert into MySQL** (JSON file is a backup)
-3. **Recommend** — rank those listings against a job title and description, or against candidate skills (or a resume)
-4. **Schedule** — scrape runs **twice a day** (default 08:00 and 20:00 IST) so the database stays fresh
+2. **Search** — find those listings by words in the job title and the job description
+3. **Scrape** — refresh from public job boards and **upsert into MySQL** (JSON file is a backup)
+4. **Recommend** — rank those listings against a job title and description, or against candidate skills (or a resume)
+5. **Schedule** — scrape runs **twice a day** (default 08:00 and 20:00 IST) so the database stays fresh
 
 Listings come from MySQL when `.env` has `MYSQL_*` set, otherwise from the last `data/jobs.json` scrape. If `count` is `0`, scrape first (or call recommend with `refresh= true`).
 
@@ -28,6 +29,8 @@ US jobs only. Remote + named US states. Foreign listings are dropped.
 | GET | `/api/health` | Liveness (`jobs_list` and `jobs_recommend`) |
 | GET | `/api/filters` | States, boards, and day options for dropdowns |
 | GET | `/api/jobs` | Cached listings, filterable |
+| GET | `/api/jobs/search` | Search listings by title and description |
+| POST | `/api/jobs/search` | Same search, for a long description |
 | POST | `/api/scrape` | Scrape boards, save to MySQL, return this run |
 | GET | `/api/scrape/status` | MySQL + last scrape + next schedule |
 | GET | `/api/recommend` | Contract |
@@ -85,6 +88,61 @@ Query flags:
 | `offset` | `0` | Skip this many matches. Ignored when `page` is set |
 
 Next page: raise `page` by 1, or add `limit` to `offset`. `pagination.has_next` is false on the last page.
+
+## Search by title and description
+
+The dashboard search box calls this. `/api/jobs?keywords=` still searches title, company, location, and skills. This endpoint searches the job title and the job description.
+
+```bash
+curl "{BASE_URL}/api/jobs/search?q=Graphic%20Designer&state=All&platform=All&days=30&limit=20&page=1"
+```
+
+```js
+const params = new URLSearchParams({
+  q: "Graphic Designer",
+  state: "All",
+  platform: "All",
+  days: "30",
+  limit: "20",
+  page: "1",
+});
+const res = await fetch(`${BASE_URL}/api/jobs/search?${params}`);
+const data = await res.json();
+if (!res.ok) throw new Error(data.detail || "Job search failed");
+// data.matched_on is "title_and_description"
+// data.jobs[0].match.in_title is true when a search word is in the title
+// data.jobs[0].match.in_description is true when a search word is in the description
+// Title hits are listed first
+```
+
+Send `title` and `description` when the screen has both fields. A job is kept only when every title word is in the job title and every description word is in the job description.
+
+```bash
+curl "{BASE_URL}/api/jobs/search?title=Graphic%20Designer&description=Photoshop%20Canva&limit=20&page=1"
+```
+
+A long description belongs in the POST body:
+
+```json
+{
+  "title": "Graphic Designer",
+  "description": "Photoshop, Canva, social graphics",
+  "state": "All",
+  "platform": "All",
+  "days": 30,
+  "limit": 20,
+  "page": 1
+}
+```
+
+| Query | Default | Notes |
+| --- | --- | --- |
+| `q` | `""` | Search box. Every word must appear in the title or the description |
+| `title` | `""` | Every word must appear in the job title |
+| `description` | `""` | Every word must appear in the job description |
+| other filters | same as `/api/jobs` | `state`, `platform`, `days`, `city`, `work_model`, `job_type`, `experience_level`, `h1b_sponsorship`, `clearance_required`, `us_citizen_required`, `years`, `e_verified`, `limit`, `page`, `offset` |
+
+At least one of `q`, `title`, or `description` is required. `400` when all three are blank. Words are matched whole, so `Java` does not match `JavaScript`. `Front-End` matches `frontend`. Jobs with the words in the title are returned before jobs that only have them in the description.
 
 ## Refresh listings (scrape)
 
