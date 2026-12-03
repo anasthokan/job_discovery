@@ -1648,20 +1648,25 @@ def load_app_user(candidate_id: str) -> dict | None:
     }
 
 
-_TITLE_KEYS = (
-    "target_job_titles",
-    "target_job_title",
-    "target_titles",
-    "target_title",
-    "desired_job_titles",
-    "desired_job_title",
-    "preferred_job_titles",
-    "preferred_job_title",
-)
-_SUMMARY_KEYS = (
-    "executive_summary",
-    "professional_summary",
-)
+_TITLE_NORMS = {
+    "targetjobtitles",
+    "targetjobtitle",
+    "targettitles",
+    "targettitle",
+    "targetroles",
+    "targetrole",
+    "desiredjobtitles",
+    "desiredjobtitle",
+    "preferredjobtitles",
+    "preferredjobtitle",
+    "preferredroles",
+    "preferredrole",
+}
+_SUMMARY_NORMS = {"executivesummary", "professionalsummary"}
+
+
+def _norm_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
 
 def _profile_row(cur, user_id: int) -> dict:
@@ -1696,13 +1701,13 @@ def _as_text(value) -> str:
     return text
 
 
-def _pick_field(row: dict, keys: tuple[str, ...]) -> str:
-    lowered = {str(key).lower(): value for key, value in (row or {}).items()}
-    for key in keys:
-        text = _as_text(lowered.get(key))
-        if text:
-            return text
-    for value in lowered.values():
+def _pick_field(row: dict, norms: set[str]) -> str:
+    for key, value in (row or {}).items():
+        if _norm_key(key) in norms:
+            text = _as_text(value)
+            if text:
+                return text
+    for value in (row or {}).values():
         parsed = None
         if isinstance(value, dict):
             parsed = value
@@ -1712,7 +1717,7 @@ def _pick_field(row: dict, keys: tuple[str, ...]) -> str:
             except json.JSONDecodeError:
                 parsed = None
         if isinstance(parsed, dict):
-            text = _pick_field(parsed, keys)
+            text = _pick_field(parsed, norms)
             if text:
                 return text
     return ""
@@ -1720,14 +1725,12 @@ def _pick_field(row: dict, keys: tuple[str, ...]) -> str:
 
 def _saved_role_text(cur, user_id: int, profile_row: dict) -> tuple[str, str]:
     """Target job titles and executive summary saved on the ezyjob profile."""
-    titles = _pick_field(profile_row, _TITLE_KEYS)
-    summary = _pick_field(profile_row, _SUMMARY_KEYS)
+    titles = _pick_field(profile_row, _TITLE_NORMS)
+    summary = _pick_field(profile_row, _SUMMARY_NORMS)
     profile_id = profile_row.get("profile_id")
-    names = list(_TITLE_KEYS + _SUMMARY_KEYS)
-    marks = ", ".join(["%s"] * len(names))
     try:
         cur.execute(
-            f"""
+            """
             SELECT c.TABLE_NAME AS table_name,
                    c.COLUMN_NAME AS value_column,
                    u.COLUMN_NAME AS owner_column
@@ -1735,54 +1738,50 @@ def _saved_role_text(cur, user_id: int, profile_row: dict) -> tuple[str, str]:
             JOIN information_schema.COLUMNS u
               ON u.TABLE_SCHEMA = c.TABLE_SCHEMA
              AND u.TABLE_NAME = c.TABLE_NAME
-             AND u.COLUMN_NAME IN ('user_id', 'profile_id')
+             AND u.COLUMN_NAME IN ('user_id', 'profile_id', 'candidate_id')
             WHERE c.TABLE_SCHEMA = DATABASE()
+              AND c.DATA_TYPE IN ('varchar', 'char', 'text', 'mediumtext', 'longtext', 'json')
               AND (
-                c.COLUMN_NAME IN ({marks})
-                OR c.COLUMN_NAME LIKE %s
-                OR c.COLUMN_NAME LIKE %s
+                LOWER(c.COLUMN_NAME) LIKE %s
+                OR LOWER(c.COLUMN_NAME) LIKE %s
+                OR LOWER(c.COLUMN_NAME) LIKE %s
               )
             """,
-            [*names, "%target%title%", "%desired%title%"],
+            ("%target%", "%summary%", "%role%"),
         )
         links = list(cur.fetchall() or [])
     except Exception:
         log.exception("target title lookup failed for user %s", user_id)
         links = []
-    found: dict[str, list[str]] = {}
+    title_values: list[str] = []
+    summary_values: list[str] = []
     for link in links:
-        column = str(link.get("value_column") or "").lower()
-        owner = str(link.get("owner_column") or "")
-        key = user_id if owner == "user_id" else profile_id
-        if key is None:
+        column = str(link.get("value_column") or "")
+        kind = _norm_key(column)
+        if kind in _TITLE_NORMS:
+            bucket = title_values
+        elif kind in _SUMMARY_NORMS:
+            bucket = summary_values
+        else:
             continue
-        if column not in names and "title" not in column:
+        owner = str(link.get("owner_column") or "")
+        key = {"user_id": user_id, "profile_id": profile_id, "candidate_id": user_id}.get(owner)
+        if key is None:
             continue
         for row in _rows_for_owner(
             cur,
             str(link.get("table_name") or ""),
-            str(link.get("value_column") or ""),
+            column,
             owner,
             key,
         ):
             text = _as_text(row.get("value"))
-            if text:
-                found.setdefault(column, []).append(text)
-    if not titles:
-        for key in _TITLE_KEYS:
-            if found.get(key):
-                titles = ", ".join(found[key])
-                break
-        if not titles:
-            for key, values in found.items():
-                if "title" in key and values:
-                    titles = ", ".join(values)
-                    break
-    if not summary:
-        for key in _SUMMARY_KEYS:
-            if found.get(key):
-                summary = found[key][0]
-                break
+            if text and text not in bucket:
+                bucket.append(text)
+    if not titles and title_values:
+        titles = ", ".join(title_values)
+    if not summary and summary_values:
+        summary = summary_values[0]
     return titles[:300], summary[:20000]
 
 
