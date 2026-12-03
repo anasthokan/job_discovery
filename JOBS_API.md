@@ -206,7 +206,7 @@ Master resume from step 4:
 curl -X POST "{BASE_URL}/api/candidates/123/resume" -F "file=@C:\path\to\resume.pdf"
 ```
 
-The same URL, with no `job_title` and no `description`, returns every listing for `state`, `platform`, and `days`. Saved skills are not read. `skills` in the response is `[]` because the URL did not send any. Do not add a skills query.
+The same URL, with no `job_title` and no `description`, ranks listings from that user's saved Target job titles and Executive Summary. The frontend does not send those fields. Saved skills are not used. If neither field is saved, the response is every listing for `state`, `platform`, and `days`.
 
 ```bash
 curl "{BASE_URL}/api/recommend/117?state=All&platform=All&days=30&limit=10&page=1"

@@ -59,8 +59,8 @@ from jobscraper.recommend import (
     MAX_LIMIT,
     normalize_skills,
     parse_skill_query,
-    recommend_by_text,
     recommend_jobs,
+    recommend_saved_profile,
 )
 from jobscraper.search import search_jobs, tokens as search_tokens
 from jobscraper.resume_parser import ResumeParseError, parse_resume_bytes, parse_resume_text
@@ -937,11 +937,10 @@ def _recommend_payload(
     if profile is not None:
         filtered = filter_jobs_for_candidate(filtered, profile, state=state, city=city)
     if text_mode:
-        ranked_all, skills = recommend_by_text(
+        ranked_all, skills = recommend_saved_profile(
             filtered,
-            job_title=title,
-            description=body,
-            limit=None,
+            job_titles=title,
+            summary=body,
         )
     else:
         ranked_all = recommend_jobs(filtered, skills, limit=MAX_LIMIT)
@@ -2064,19 +2063,31 @@ def recommend_roles(
 def _require_candidate(candidate_id: str) -> tuple[str, dict]:
     cid = _candidate_id_or_http(candidate_id)
     profile = _stored_candidate(cid)
-    if profile is None and mysql_configured():
+    app_user = None
+    if mysql_configured():
         try:
-            profile = load_app_user(cid)
+            app_user = load_app_user(cid)
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Could not load user {cid}: {exc}") from exc
-        if profile is not None:
-            profile = normalize_profile(profile)
+            if profile is None:
+                raise HTTPException(status_code=502, detail=f"Could not load user {cid}: {exc}") from exc
     if profile is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No user found for id '{cid}'.",
-        )
+        if app_user is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No user found for id '{cid}'.",
+            )
+        profile = normalize_profile(app_user)
+    elif app_user is not None:
+        if not profile.get("target_job_titles"):
+            profile["target_job_titles"] = app_user.get("target_job_titles") or ""
+        if not profile.get("executive_summary"):
+            profile["executive_summary"] = app_user.get("executive_summary") or ""
     return cid, profile
+
+
+def _profile_rank_text(profile: dict) -> tuple[str, str]:
+    """Saved Target job titles and Executive Summary. Query text overrides these."""
+    return _text_query(profile.get("target_job_titles") or "", profile.get("executive_summary") or "")
 
 
 @app.put("/api/candidates/{candidate_id}", summary="Save the registration profile for a candidate API id")
@@ -2165,21 +2176,23 @@ def _all_jobs_payload(
     }
 
 
-@app.get("/api/recommend/{candidate_id}", summary="List jobs for a candidate, or rank them by a job title and description")
+@app.get("/api/recommend/{candidate_id}", summary="Rank jobs by the user's saved target titles and executive summary")
 def recommend_for_candidate(
     candidate_id: str,
     state: str = Query("All"),
     platform: str = Query("All"),
     days: int = Query(30),
     city: str = Query(""),
-    job_title: str = Query("", description="Role to match, for example Frontend Developer. Omit to return every listing for the filters."),
-    description: str = Query("", description="Job description. Omit, with job_title, to return every listing for the filters."),
+    job_title: str = Query("", description="Optional override. Omit to use the user's saved target job titles."),
+    description: str = Query("", description="Optional override. Omit to use the user's saved executive summary."),
     limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     page: int = Query(1, ge=1),
     refresh: bool = Query(False),
 ):
     cid, profile = _require_candidate(candidate_id)
     title, body = _text_query(job_title, description)
+    if not title and not body:
+        title, body = _profile_rank_text(profile)
     if title or body:
         return _recommend_payload(
             skills=[],
@@ -2195,7 +2208,7 @@ def recommend_for_candidate(
             job_title=title,
             description=body,
         )
-    return _all_jobs_payload(
+    payload = _all_jobs_payload(
         state=state,
         platform=platform,
         days=days,
@@ -2205,6 +2218,9 @@ def recommend_for_candidate(
         candidate_id=cid,
         profile=profile,
     )
+    if payload.get("hint") is None:
+        payload["hint"] = "No target job title or executive summary is saved for this user, so these are the latest listings."
+    return payload
 
 
 @app.post(
@@ -2215,6 +2231,8 @@ def recommend_from_json(body: RecommendRequest):
     title, posted = _text_query(body.job_title, body.description)
     if body.candidate_id:
         cid, profile = _require_candidate(body.candidate_id)
+        if not title and not posted:
+            title, posted = _profile_rank_text(profile)
         if title or posted:
             return _recommend_payload(
                 skills=[],
@@ -2229,7 +2247,7 @@ def recommend_from_json(body: RecommendRequest):
                 job_title=title,
                 description=posted,
             )
-        return _all_jobs_payload(
+        payload = _all_jobs_payload(
             state=body.state,
             platform=body.platform,
             days=body.days,
@@ -2239,6 +2257,9 @@ def recommend_from_json(body: RecommendRequest):
             candidate_id=cid,
             profile=profile,
         )
+        if payload.get("hint") is None:
+            payload["hint"] = "No target job title or executive summary is saved for this user, so these are the latest listings."
+        return payload
     if title or posted:
         return _recommend_payload(
             skills=[],

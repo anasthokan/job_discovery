@@ -102,6 +102,11 @@ def normalize_profile(raw: dict | None) -> dict:
         ),
         "custom_answers": _items(source.get("custom_answers"), ("question", "answer"), 30),
         "skills": normalize_skills(source.get("skills") or []),
+        "target_job_titles": _clip(source.get("target_job_titles"), 300),
+        "executive_summary": _clip(
+            source.get("executive_summary") or source.get("professional_summary"),
+            20000,
+        ),
         "resume_text": _clip(source.get("resume_text"), 200_000),
         "cover_letter_text": _clip(source.get("cover_letter_text"), 50_000),
         "authorized_to_work": yn(source.get("authorized_to_work")),

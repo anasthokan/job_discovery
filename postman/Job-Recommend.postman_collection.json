@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Job Recommend",
-    "description": "Recommended jobs for the dashboard.\n\nSame URL the dashboard already calls. Add job_title and description when the frontend has them.\n\nBase URL: https://agents.atozeesolutions.com\nNo auth.\n\n1. All jobs — do not send job_title or description. Response skills is []. Jobs are the listings for state, platform, and days.\n2. Rank by job title and description — same URL plus those two query params. matched_on is job_title_and_description. Each job has match.score (1-100), match.title_match, match.matched_skills, and match.missing_skills.\n\nlimit is the page size (max 100). total is every related listing. Read the rest with page=2, page=3, and so on while pagination.has_next is true.\n\nPut the real candidate id in the collection variable candidateId. Type job title and description as plain text. Postman encodes them.",
+    "description": "Recommended jobs for the dashboard.\n\nGET /api/recommend/{candidateId} with no job_title and no description. The API reads that user's saved Target job titles and Executive Summary and ranks listings from those. The frontend does not send the title or summary.\n\nBase URL: https://agents.atozeesolutions.com\nNo auth.\n\n1. From saved profile — the dashboard call. matched_on is set when the user has a target title or executive summary.\n2. Optional override — the same URL plus job_title and description, only for a manual test.\n\nlimit is the page size (max 100). total is every related listing. Read the rest with page=2, page=3, and so on while pagination.has_next is true.\n\nPut the real candidate id in candidateId.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -31,12 +31,12 @@
       "name": "Recommend",
       "item": [
         {
-          "name": "All jobs, no title or description",
+          "name": "From saved target titles and executive summary",
           "request": {
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/api/recommend/{{candidateId}}?state=All&platform=All&days={{days}}&limit=10&page=1",
-            "description": "Dashboard URL with no job_title and no description.\n\nExpect skills []. There is no matched_on. Jobs are not ranked."
+            "description": "Dashboard URL. Do not send job_title or description.\n\nThe API uses the Target job titles and Executive Summary saved on this user. When those exist, matched_on is set and each job has match.score. When both are empty, jobs are the unranked listings and skills is []."
           },
           "event": [
             {
@@ -48,14 +48,19 @@
                   "    pm.response.to.have.status(200);",
                   "});",
                   "const data = pm.response.json();",
-                  "pm.test('all jobs, skills unused', function () {",
+                  "pm.test('saved profile ranks jobs when a title or summary exists', function () {",
                   "    pm.expect(data.ok).to.eql(true);",
                   "    pm.expect(data.candidate_id).to.eql(pm.collectionVariables.get('candidateId'));",
-                  "    pm.expect(data.skills).to.eql([]);",
-                  "    pm.expect(data).to.not.have.property('matched_on');",
                   "    pm.expect(data.jobs).to.be.an('array');",
                   "    pm.expect(data.pagination.page).to.eql(1);",
                   "    pm.expect(data.jobs.length).to.be.at.most(10);",
+                  "    if (data.matched_on) {",
+                  "        data.jobs.forEach(function (job) {",
+                  "            pm.expect(job.match.score).to.be.within(1, 100);",
+                  "        });",
+                  "    } else {",
+                  "        pm.expect(data.skills).to.eql([]);",
+                  "    }",
                   "});"
                 ]
               }

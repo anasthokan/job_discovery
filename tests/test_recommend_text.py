@@ -1,6 +1,6 @@
 import unittest
 
-from jobscraper.recommend import recommend_by_text, recommend_jobs
+from jobscraper.recommend import recommend_by_text, recommend_jobs, recommend_saved_profile
 
 
 JOBS = [
@@ -89,6 +89,28 @@ class RecommendByTextTests(unittest.TestCase):
         self.assertEqual(len(ranked), 120)
         capped, _skills = recommend_by_text(listings, job_title="Frontend Developer", limit=100)
         self.assertEqual(len(capped), 100)
+
+    def test_saved_titles_and_summary_keep_every_matching_role(self):
+        listings = JOBS + [
+            {
+                "title": "Full-Stack Developer",
+                "description": "React, Node, and CSS.",
+                "skills": ["React"],
+                "daysAgo": 3,
+                "id": "full-stack",
+            }
+        ]
+        ranked, skills = recommend_saved_profile(
+            listings,
+            job_titles="Frontend Developer, Full stack developer",
+            summary="React, TypeScript, CSS",
+        )
+        titles = [job["title"] for job in ranked]
+        self.assertIn("Frontend Developer", titles)
+        self.assertIn("Full-Stack Developer", titles)
+        self.assertNotIn("Backend Engineer", titles)
+        self.assertIn("React", skills)
+        self.assertEqual(recommend_saved_profile(listings, job_titles="  ", summary=""), ([], []))
 
     def test_skill_ranking_is_unchanged(self):
         ranked = recommend_jobs(JOBS, ["Python", "FastAPI"])

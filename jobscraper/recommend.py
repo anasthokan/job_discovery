@@ -310,3 +310,36 @@ def recommend_by_text(
     if limit is None:
         return ranked, skills
     return ranked[: _clamp_limit(limit)], skills
+
+
+def recommend_saved_profile(
+    jobs: list[dict],
+    *,
+    job_titles: str = "",
+    summary: str = "",
+) -> tuple[list[dict], list[str]]:
+    """Rank listings from the titles and executive summary saved on the user."""
+    titles = [part.strip() for part in re.split(r"[,;/|]+", job_titles or "") if part.strip()][:3]
+    body = (summary or "").strip()
+    if not titles and not body:
+        return [], []
+    if not titles:
+        return recommend_by_text(jobs, description=body, limit=None)
+    best: dict[str, dict] = {}
+    skills: list[str] = []
+    seen: set[str] = set()
+    for title in titles:
+        ranked, found = recommend_by_text(jobs, job_title=title, description=body, limit=None)
+        for skill in found:
+            key = skill.lower()
+            if key not in seen:
+                seen.add(key)
+                skills.append(skill)
+        for job in ranked:
+            identity = str(job.get("id") or job.get("job_id") or job.get("url") or job.get("title"))
+            current = best.get(identity)
+            if current is None or job["match"]["score"] > current["match"]["score"]:
+                best[identity] = job
+    merged = list(best.values())
+    merged.sort(key=lambda row: (-row["match"]["score"], row.get("daysAgo") or 0, row.get("title") or ""))
+    return merged, skills

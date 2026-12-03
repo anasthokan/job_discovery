@@ -1620,6 +1620,7 @@ def load_app_user(candidate_id: str) -> dict | None:
             extra_text = "\n".join(
                 part for part in (extra_text, _resume_text_from_stored_files(cur, user_id, profile_row.get("profile_id"))) if part
             )
+            target_titles, executive_summary = _saved_role_text(cur, user_id, profile_row)
     except Exception:
         log.exception("load_app_user failed for %s", candidate_id)
         close_conn()
@@ -1642,20 +1643,147 @@ def load_app_user(candidate_id: str) -> dict | None:
         "linkedin_url": profile_row.get("linkedin_url") or "",
         "skills": skills,
         "resume_text": summary,
+        "target_job_titles": target_titles,
+        "executive_summary": executive_summary,
     }
+
+
+_TITLE_KEYS = (
+    "target_job_titles",
+    "target_job_title",
+    "target_titles",
+    "target_title",
+    "desired_job_titles",
+    "desired_job_title",
+    "preferred_job_titles",
+    "preferred_job_title",
+)
+_SUMMARY_KEYS = (
+    "executive_summary",
+    "professional_summary",
+)
 
 
 def _profile_row(cur, user_id: int) -> dict:
     try:
-        cur.execute(
-            "SELECT id AS profile_id, phone, headline, professional_summary, linkedin_url, city "
-            "FROM profiles WHERE user_id = %s LIMIT 1",
-            (user_id,),
-        )
-        return cur.fetchone() or {}
+        cur.execute("SELECT * FROM profiles WHERE user_id = %s LIMIT 1", (user_id,))
+        row = dict(cur.fetchone() or {})
     except Exception:
         log.exception("profiles lookup failed for user %s", user_id)
         return {}
+    if row and "profile_id" not in row:
+        row["profile_id"] = row.get("id")
+    return row
+
+
+def _as_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8", "ignore")
+    if isinstance(value, list):
+        return ", ".join(part for part in (_as_text(item) for item in value) if part)
+    if isinstance(value, dict):
+        return ""
+    text = str(value).strip()
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return text
+        if isinstance(parsed, list):
+            return ", ".join(part for part in (_as_text(item) for item in parsed) if part)
+    return text
+
+
+def _pick_field(row: dict, keys: tuple[str, ...]) -> str:
+    lowered = {str(key).lower(): value for key, value in (row or {}).items()}
+    for key in keys:
+        text = _as_text(lowered.get(key))
+        if text:
+            return text
+    for value in lowered.values():
+        parsed = None
+        if isinstance(value, dict):
+            parsed = value
+        elif isinstance(value, str) and value.strip().startswith("{"):
+            try:
+                parsed = json.loads(value)
+            except json.JSONDecodeError:
+                parsed = None
+        if isinstance(parsed, dict):
+            text = _pick_field(parsed, keys)
+            if text:
+                return text
+    return ""
+
+
+def _saved_role_text(cur, user_id: int, profile_row: dict) -> tuple[str, str]:
+    """Target job titles and executive summary saved on the ezyjob profile."""
+    titles = _pick_field(profile_row, _TITLE_KEYS)
+    summary = _pick_field(profile_row, _SUMMARY_KEYS)
+    profile_id = profile_row.get("profile_id")
+    names = list(_TITLE_KEYS + _SUMMARY_KEYS)
+    marks = ", ".join(["%s"] * len(names))
+    try:
+        cur.execute(
+            f"""
+            SELECT c.TABLE_NAME AS table_name,
+                   c.COLUMN_NAME AS value_column,
+                   u.COLUMN_NAME AS owner_column
+            FROM information_schema.COLUMNS c
+            JOIN information_schema.COLUMNS u
+              ON u.TABLE_SCHEMA = c.TABLE_SCHEMA
+             AND u.TABLE_NAME = c.TABLE_NAME
+             AND u.COLUMN_NAME IN ('user_id', 'profile_id')
+            WHERE c.TABLE_SCHEMA = DATABASE()
+              AND (
+                c.COLUMN_NAME IN ({marks})
+                OR c.COLUMN_NAME LIKE %s
+                OR c.COLUMN_NAME LIKE %s
+              )
+            """,
+            [*names, "%target%title%", "%desired%title%"],
+        )
+        links = list(cur.fetchall() or [])
+    except Exception:
+        log.exception("target title lookup failed for user %s", user_id)
+        links = []
+    found: dict[str, list[str]] = {}
+    for link in links:
+        column = str(link.get("value_column") or "").lower()
+        owner = str(link.get("owner_column") or "")
+        key = user_id if owner == "user_id" else profile_id
+        if key is None:
+            continue
+        if column not in names and "title" not in column:
+            continue
+        for row in _rows_for_owner(
+            cur,
+            str(link.get("table_name") or ""),
+            str(link.get("value_column") or ""),
+            owner,
+            key,
+        ):
+            text = _as_text(row.get("value"))
+            if text:
+                found.setdefault(column, []).append(text)
+    if not titles:
+        for key in _TITLE_KEYS:
+            if found.get(key):
+                titles = ", ".join(found[key])
+                break
+        if not titles:
+            for key, values in found.items():
+                if "title" in key and values:
+                    titles = ", ".join(values)
+                    break
+    if not summary:
+        for key in _SUMMARY_KEYS:
+            if found.get(key):
+                summary = found[key][0]
+                break
+    return titles[:300], summary[:20000]
 
 
 def _user_skill_values(cur, user_id: int, profile_id) -> list[str]:
