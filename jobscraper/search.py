@@ -1,4 +1,4 @@
-"""Find cached listings whose title and description contain the search text."""
+"""Find cached listings whose title contains the search text."""
 
 from __future__ import annotations
 
@@ -47,49 +47,29 @@ def search_jobs(
     title: str = "",
     description: str = "",
 ) -> list[dict]:
-    """Keep listings that contain every search word.
+    """Keep listings whose title contains every search word.
 
-    query words may sit in the title or the description.
-    title words must sit in the listing title.
-    description words must sit in the listing description.
-    When more than one of those is sent, every group must match.
-    Title hits sort first, then newer listings.
+    query and title are both matched against the job title.
+    description is ignored. Newer listings come first.
     """
-    query_tokens = tokens(query)
-    title_tokens = tokens(title)
-    description_tokens = tokens(description)
-    if not query_tokens and not title_tokens and not description_tokens:
+    del description
+    sought = tokens(f"{query} {title}")
+    if not sought:
         return []
 
     matched: list[dict] = []
     for job in jobs:
         listing_title = plain(job.get("title") or "")
-        listing_description = plain(job.get("description") or "")
-        if title_tokens and not all(_contains(listing_title, token) for token in title_tokens):
+        if not all(_contains(listing_title, token) for token in sought):
             continue
-        if description_tokens and not all(
-            _contains(listing_description, token) for token in description_tokens
-        ):
-            continue
-        if query_tokens and not all(
-            _contains(listing_title, token) or _contains(listing_description, token)
-            for token in query_tokens
-        ):
-            continue
-        sought = (*query_tokens, *title_tokens, *description_tokens)
-        title_hits = sum(1 for token in sought if _contains(listing_title, token))
-        description_hits = sum(1 for token in sought if _contains(listing_description, token))
         matched.append(
             {
                 **job,
                 "match": {
-                    "in_title": title_hits > 0,
-                    "in_description": description_hits > 0,
+                    "in_title": True,
+                    "in_description": False,
                 },
-                "_title_hits": title_hits,
             }
         )
-    matched.sort(key=lambda row: (-row["_title_hits"], row.get("daysAgo") or 0, row.get("title") or ""))
-    for row in matched:
-        row.pop("_title_hits", None)
+    matched.sort(key=lambda row: (row.get("daysAgo") or 0, row.get("title") or ""))
     return matched

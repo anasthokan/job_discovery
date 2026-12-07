@@ -80,6 +80,7 @@ from jobscraper.db import (
     attach_descriptions,
     attach_raw_descriptions,
     load_jobs as load_jobs_mysql,
+    load_jobs_by_title,
     mysql_configured,
     save_candidate as save_candidate_mysql,
     h1b_count,
@@ -1419,9 +1420,9 @@ def get_jobs(
 
 
 class JobSearchRequest(BaseModel):
-    q: str = Field("", description="Search box text. Each word must appear in the title or the description.")
+    q: str = Field("", description="Search box text. Each word must appear in the job title.")
     title: str = Field("", description="Words that must appear in the job title.")
-    description: str = Field("", description="Words that must appear in the job description.")
+    description: str = Field("", description="Ignored. Search matches the job title only.")
     state: str = "All"
     platform: str = "All"
     days: int = Field(30, ge=0)
@@ -1440,10 +1441,7 @@ class JobSearchRequest(BaseModel):
 
 
 _SEARCH_REQUIRED = (
-    "Send q, title, or description. "
-    "Words in q must appear in the job title or the job description. "
-    "Words in title must appear in the job title. "
-    "Words in description must appear in the job description."
+    "Send q or title. Every word must appear in the job title."
 )
 
 
@@ -1470,10 +1468,14 @@ def _search_jobs_payload(
 ) -> dict:
     q = (q or "").strip()[:500]
     title = (title or "").strip()[:300]
-    description = (description or "").strip()[:20000]
-    if not search_tokens(q) and not search_tokens(title) and not search_tokens(description):
+    del description
+    sought = search_tokens(f"{q} {title}")
+    if not sought:
         raise HTTPException(status_code=400, detail=_SEARCH_REQUIRED)
-    pool = load_jobs(4000)
+    if mysql_configured():
+        pool = load_jobs_by_title(sought, platform=platform, days=days)
+    else:
+        pool = load_jobs(200)
     jobs = filter_jobs(pool, [], state, platform, days, city)
     wanted = e_verified.strip().lower()
     wanted = {"yes": "true", "no": "false", "1": "true", "0": "false"}.get(wanted, wanted)
@@ -1489,7 +1491,7 @@ def _search_jobs_payload(
         us_citizen_required=us_citizen_required,
         years=years,
     )
-    matched = search_jobs(jobs, query=q, title=title, description=description)
+    matched = search_jobs(jobs, query=q, title=title)
     limit, offset = _resolve_jobs_window(limit, offset, page)
     page_rows = _page(matched, limit, offset)
     total = len(matched)
@@ -1497,20 +1499,10 @@ def _search_jobs_payload(
     if not pool:
         hint = _empty_cache_hint()
     elif not matched:
-        hint = "No listings matched this title and description."
-    if q and (title or description):
-        matched_on = "title_and_description"
-    elif title and description:
-        matched_on = "title_and_description"
-    elif title:
-        matched_on = "title"
-    elif description:
-        matched_on = "description"
-    else:
-        matched_on = "title_and_description"
+        hint = "No listings matched this title."
     payload = {
         "ok": True,
-        "matched_on": matched_on,
+        "matched_on": "title",
         "jobs": _with_time_ago(page_rows),
         "count": len(page_rows),
         "total": total,
@@ -1525,9 +1517,7 @@ def _search_jobs_payload(
         payload["q"] = q
     if title:
         payload["title"] = title
-    if description:
-        payload["description"] = description
-    db_error = getattr(load_jobs_mysql, "last_error", None)
+    db_error = getattr(load_jobs_by_title, "last_error", None) if mysql_configured() else None
     if db_error:
         payload["mysql_error"] = db_error
         payload["stored"] = mysql_job_count()
@@ -1536,11 +1526,11 @@ def _search_jobs_payload(
     return payload
 
 
-@app.get("/api/jobs/search", summary="Search listings by job title and description")
+@app.get("/api/jobs/search", summary="Search listings by job title")
 def search_jobs_get(
-    q: str = Query("", description="Search box text. Each word must appear in the title or the description."),
+    q: str = Query("", description="Search box text. Each word must appear in the job title."),
     title: str = Query("", description="Words that must appear in the job title."),
-    description: str = Query("", description="Words that must appear in the job description."),
+    description: str = Query("", description="Ignored. Search matches the job title only."),
     state: str = Query("All"),
     platform: str = Query("All"),
     days: int = Query(30),
@@ -1579,9 +1569,9 @@ def search_jobs_get(
     )
 
 
-@app.post("/api/jobs/search", summary="Search listings by job title and description")
+@app.post("/api/jobs/search", summary="Search listings by job title")
 def search_jobs_post(body: JobSearchRequest):
-    """Same search as GET. Use this when the description is too long for a query string."""
+    """Same title search as GET."""
     return _search_jobs_payload(
         q=body.q,
         title=body.title,
@@ -1881,9 +1871,8 @@ def recommend_contract():
                     "&state=All&platform=All&days=30&limit=20&page=1"
                 ),
                 "query": {
-                    "q": "Graphic Designer Photoshop",
+                    "q": "Graphic Designer",
                     "title": "Graphic Designer",
-                    "description": "Photoshop, Canva",
                     "state": "All",
                     "platform": "All",
                     "days": 30,

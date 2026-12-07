@@ -33,37 +33,29 @@ JOBS = [
 
 
 class SearchJobsTests(unittest.TestCase):
-    def test_query_matches_title_and_ranks_it_first(self):
+    def test_query_matches_the_title_only(self):
         found = search_jobs(JOBS, query="Photoshop")
-        self.assertEqual(found[0]["title"], "Graphic Designer (Photoshop, Canva)")
+        self.assertEqual([job["title"] for job in found], ["Graphic Designer (Photoshop, Canva)"])
         self.assertTrue(found[0]["match"]["in_title"])
-        self.assertIn("Frontend Developer", [job["title"] for job in found])
-        frontend = next(job for job in found if job["title"] == "Frontend Developer")
-        self.assertFalse(frontend["match"]["in_title"])
-        self.assertTrue(frontend["match"]["in_description"])
+        self.assertFalse(found[0]["match"]["in_description"])
 
-    def test_query_requires_every_word(self):
+    def test_query_requires_every_word_in_the_title(self):
         found = search_jobs(JOBS, query="graphic designer canva")
         self.assertEqual([job["title"] for job in found], ["Graphic Designer (Photoshop, Canva)"])
 
-    def test_title_and_description_are_both_required(self):
+    def test_description_text_is_ignored(self):
         found = search_jobs(
             JOBS,
             title="Graphic Designer",
-            description="social graphics",
+            description="Spring services",
         )
         self.assertEqual([job["title"] for job in found], ["Graphic Designer (Photoshop, Canva)"])
-        missed = search_jobs(JOBS, title="Graphic Designer", description="Spring services")
-        self.assertEqual(missed, [])
+        description_only = search_jobs(JOBS, description="social graphics")
+        self.assertEqual(description_only, [])
 
-    def test_description_does_not_use_the_title(self):
-        found = search_jobs(JOBS, description="social graphics")
-        self.assertEqual([job["title"] for job in found], ["Graphic Designer (Photoshop, Canva)"])
-        title_only = search_jobs(
-            [{"title": "Figma Designer", "description": "Design systems.", "daysAgo": 1}],
-            description="Figma",
-        )
-        self.assertEqual(title_only, [])
+    def test_words_only_in_the_description_do_not_match(self):
+        found = search_jobs(JOBS, query="TypeScript")
+        self.assertEqual(found, [])
 
     def test_frontend_hyphen_matches(self):
         found = search_jobs(JOBS, title="frontend")
@@ -75,10 +67,6 @@ class SearchJobsTests(unittest.TestCase):
     def test_java_does_not_match_javascript(self):
         found = search_jobs(JOBS, query="Java")
         self.assertEqual([job["title"] for job in found], ["Java Engineer"])
-
-    def test_html_in_the_description_is_ignored(self):
-        found = search_jobs(JOBS, description="TypeScript")
-        self.assertEqual([job["title"] for job in found], ["Front-End Engineer"])
 
     def test_empty_text_matches_nothing(self):
         self.assertEqual(search_jobs(JOBS, query="  ", title="", description=""), [])

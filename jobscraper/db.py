@@ -1492,6 +1492,70 @@ def _raw_descriptions_by_id(ids: list[int]) -> dict[int, object]:
         return found
 
 
+def load_jobs_by_title(tokens: list[str], *, platform: str = "All", days: int | None = None) -> list[dict]:
+    """Title search without reading description text.
+
+    The jobs table stores description as LONGTEXT. Selecting it for every row
+    is what made /api/jobs/search take about a minute. This query matches the
+    title in SQL and leaves description empty; the API fills it in only for
+    the page it returns.
+    """
+    load_jobs_by_title.last_error = None
+    needles = []
+    for token in tokens or []:
+        cleaned = str(token or "").strip().lower()
+        if re.fullmatch(r"[a-z0-9]{2,}", cleaned) and cleaned not in needles:
+            needles.append(cleaned)
+    if not needles or not mysql_configured():
+        return []
+    title_expr = (
+        "REPLACE(REPLACE(REPLACE(REPLACE(LOWER(title), '-', ''), '.', ''), '/', ''), ' ', '')"
+    )
+    where = [
+        "platform <> %s",
+        "(source_id IS NULL OR source_id NOT LIKE %s)",
+        "url NOT LIKE %s",
+        "url NOT LIKE %s",
+    ]
+    params: list = ["Seed", "seed-%", "%://jobs.example.com/%", "%://example.com/%"]
+    for needle in needles:
+        where.append(f"{title_expr} LIKE %s")
+        params.append(f"%{needle}%")
+    if platform and platform != "All":
+        where.append("platform = %s")
+        params.append(platform)
+    if days is not None:
+        where.append(
+            "(posted_at IS NULL OR TIMESTAMPDIFF(DAY, posted_at, UTC_TIMESTAMP()) <= %s)"
+        )
+        params.append(max(int(days), 0) + 1)
+    try:
+        conn = get_conn()
+        if conn is None:
+            return []
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id AS api_id, "
+                "COALESCE(NULLIF(source_id, ''), public_id, CAST(id AS CHAR)) AS id, "
+                "title, company, skills, state, location, platform, "
+                "days_ago, url, '' AS description, "
+                "job_type, work_model, experience_level, "
+                "years_experience, h1b_sponsorship, clearance_required, us_citizen_required, "
+                "salary_min, salary_max, posted_at, e_verified, e_verify_name "
+                f"FROM {JOBS_TABLE} "
+                f"WHERE {' AND '.join(where)}",
+                params,
+            )
+            rows = cur.fetchall() or []
+        load_jobs_by_title.last_error = None
+        return [_job_payload(row, include_raw=False) for row in rows]
+    except Exception as exc:
+        load_jobs_by_title.last_error = str(exc)[:300]
+        log.exception("MySQL title search failed")
+        close_conn()
+        return []
+
+
 def load_jobs(description_chars: int = 800) -> list[dict]:
     load_jobs.last_error = None
     if not mysql_configured():
