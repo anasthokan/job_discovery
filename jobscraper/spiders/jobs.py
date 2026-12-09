@@ -37,9 +37,11 @@ from jobscraper.boards import (
     GREENHOUSE_BOARDS,
     LEVER_COMPANIES,
     PERSONIO_BOARDS,
+    PINPOINT_BOARDS,
     RECRUITEE_COMPANIES,
     REMOTECO_FEED,
     SMARTRECRUITERS_COMPANIES,
+    TEAMTAILOR_BOARDS,
     WORKABLE_ACCOUNTS,
     WORKDAY_BOARDS,
     WWR_FEEDS,
@@ -377,6 +379,14 @@ class JobsSpider(scrapy.Spider):
                 headers=rss_headers,
             )
 
+        if self._wanted(selected, "Working Nomads"):
+            yield scrapy.Request(
+                "https://www.workingnomads.com/api/exposed_jobs/",
+                callback=self.parse_workingnomads,
+                errback=self.errback,
+                headers=headers,
+            )
+
         if self._wanted(selected, "Greenhouse"):
             for board in GREENHOUSE_BOARDS:
                 yield scrapy.Request(
@@ -470,6 +480,26 @@ class JobsSpider(scrapy.Spider):
                     errback=self.errback,
                     headers=xml_headers,
                     cb_kwargs={"company": board},
+                )
+
+        if self._wanted(selected, "Pinpoint"):
+            for board in PINPOINT_BOARDS:
+                yield scrapy.Request(
+                    f"https://{board}.pinpointhq.com/postings.json",
+                    callback=self.parse_pinpoint,
+                    errback=self.errback,
+                    headers=headers,
+                    cb_kwargs={"company": board},
+                )
+
+        if self._wanted(selected, "Teamtailor"):
+            for host in TEAMTAILOR_BOARDS:
+                yield scrapy.Request(
+                    f"https://{host}/jobs.json",
+                    callback=self.parse_teamtailor,
+                    errback=self.errback,
+                    headers=headers,
+                    cb_kwargs={"host": host, "company": host.split(".")[0]},
                 )
 
         queries = self._search_queries()
@@ -826,6 +856,36 @@ class JobsSpider(scrapy.Spider):
                 raw=_feed_item_raw(item),
             )
 
+    def parse_workingnomads(self, response):
+        payload = self._json(response)
+        rows = payload if isinstance(payload, list) else []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("title"):
+                continue
+            url = str(row.get("url") or "").strip()
+            ident_match = re.search(r"/(\d+)/?$", url)
+            ident = ident_match.group(1) if ident_match else (url or row.get("title") or "")
+            location = row.get("location") or "Remote"
+            posted = row.get("pub_date") or ""
+            skills = as_list(row.get("tags"))
+            category = str(row.get("category_name") or "").strip()
+            if category and category not in skills:
+                skills = [*skills, category]
+            yield from self._emit(
+                id=f"workingnomads-{ident}",
+                title=row.get("title"),
+                company=(row.get("company_name") or "Unknown").strip(),
+                skills=skills[:8],
+                state=parse_state(location),
+                location=location,
+                platform="Working Nomads",
+                daysAgo=days_ago(posted),
+                url=url,
+                posted_at=str(posted),
+                search_text=row.get("description") or "",
+                raw=row,
+            )
+
     def parse_greenhouse(self, response, company=""):
         payload = self._json(response)
         display = company.replace("-", " ").title()
@@ -1163,6 +1223,125 @@ class JobsSpider(scrapy.Spider):
                     "department": dept,
                     "employmentType": job_type,
                 },
+            )
+
+    def parse_pinpoint(self, response, company=""):
+        payload = self._json(response)
+        rows = payload.get("data") if isinstance(payload, dict) else payload
+        rows = rows if isinstance(rows, list) else []
+        display = company.replace("-", " ").title()
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("title"):
+                continue
+            loc = row.get("location") if isinstance(row.get("location"), dict) else {}
+            location = (
+                str(loc.get("name") or "").strip()
+                or ", ".join(
+                    part
+                    for part in (
+                        str(loc.get("city") or "").strip(),
+                        str(loc.get("province") or "").strip(),
+                    )
+                    if part
+                )
+                or "Remote"
+            )
+            workplace = str(row.get("workplace_type_text") or row.get("workplace_type") or "").strip()
+            if workplace and "remote" in workplace.lower() and "remote" not in location.lower():
+                location = f"{location}, Remote"
+            job_meta = row.get("job") if isinstance(row.get("job"), dict) else {}
+            dept = ""
+            if isinstance(job_meta.get("department"), dict):
+                dept = str(job_meta["department"].get("name") or "").strip()
+            elif isinstance(row.get("department"), dict):
+                dept = str(row["department"].get("name") or "").strip()
+            # Pinpoint postings.json has no published_at; leave blank.
+            posted = ""
+            description = "\n".join(
+                part
+                for part in (
+                    str(row.get("description") or ""),
+                    str(row.get("key_responsibilities") or ""),
+                    str(row.get("skills_knowledge_expertise") or ""),
+                    str(row.get("benefits") or ""),
+                    str(row.get("compensation") or ""),
+                )
+                if part and part.strip()
+            )
+            company_name = display
+            yield from self._emit(
+                id=f"pinpoint-{company}-{row.get('id')}",
+                title=row.get("title"),
+                company=company_name,
+                skills=as_list(dept),
+                state=parse_state(location),
+                location=location,
+                platform="Pinpoint",
+                daysAgo=days_ago(posted),
+                url=row.get("url") or "",
+                posted_at=posted,
+                job_type=row.get("employment_type_text") or row.get("employment_type") or "",
+                search_text=description,
+                raw=row,
+            )
+
+    def parse_teamtailor(self, response, host="", company=""):
+        payload = self._json(response)
+        items = payload.get("items") if isinstance(payload, dict) else []
+        items = items if isinstance(items, list) else []
+        feed_title = str((payload or {}).get("title") or "").strip() if isinstance(payload, dict) else ""
+        display = feed_title or company.replace("-", " ").title() or host
+        for row in items:
+            if not isinstance(row, dict) or not row.get("title"):
+                continue
+            posting = row.get("_jobposting") if isinstance(row.get("_jobposting"), dict) else {}
+            locations = []
+            for loc in posting.get("jobLocation") or []:
+                if not isinstance(loc, dict):
+                    continue
+                addr = loc.get("address") if isinstance(loc.get("address"), dict) else {}
+                chunk = ", ".join(
+                    str(addr.get(key) or "").strip()
+                    for key in ("addressLocality", "addressRegion", "addressCountry")
+                    if str(addr.get(key) or "").strip()
+                )
+                if chunk:
+                    locations.append(chunk)
+            location = "; ".join(locations) or "Remote"
+            org = posting.get("hiringOrganization") if isinstance(posting.get("hiringOrganization"), dict) else {}
+            company_name = str(org.get("name") or "").strip() or display
+            posted = row.get("date_published") or posting.get("datePosted") or ""
+            ident = str(
+                row.get("id")
+                or ((posting.get("identifier") or {}).get("value") if isinstance(posting.get("identifier"), dict) else "")
+                or row.get("url")
+                or ""
+            )
+            yield from self._emit(
+                id=f"teamtailor-{company}-{ident}",
+                title=row.get("title"),
+                company=company_name,
+                skills=[],
+                state=parse_state(location),
+                location=location,
+                platform="Teamtailor",
+                daysAgo=days_ago(posted),
+                url=row.get("url") or "",
+                posted_at=str(posted),
+                job_type=str(posting.get("employmentType") or ""),
+                search_text=row.get("content_html") or posting.get("description") or "",
+                raw=row,
+            )
+        next_url = str((payload or {}).get("next_url") or "").strip() if isinstance(payload, dict) else ""
+        page = int(response.meta.get("tt_page") or 1)
+        if next_url and page < 3:
+            yield scrapy.Request(
+                next_url,
+                callback=self.parse_teamtailor,
+                errback=self.errback,
+                headers={"Accept": "application/json"},
+                cb_kwargs={"host": host, "company": company},
+                meta={"tt_page": page + 1},
             )
 
     def parse_linkedin(self, response):

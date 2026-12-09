@@ -222,6 +222,35 @@ PERSONIO_BOARDS = [
     "personio-gmbh",
 ]
 
+# Public Pinpoint careers: https://{slug}.pinpointhq.com/postings.json
+PINPOINT_BOARDS = [
+    "clearview",
+    "cgt",
+    "continentalserves",
+    "receptive",
+    "akoya-careers",
+    "workwithus",
+    "oaknorth",
+    "thoughtmachine",
+    "deel",
+]
+
+# Public Teamtailor careers: https://{host}/jobs.json (includes .na. regional hosts)
+TEAMTAILOR_BOARDS = [
+    "teamsharesinc.na.teamtailor.com",
+    "maxusacorp.na.teamtailor.com",
+    "fonrochelightingamerica.na.teamtailor.com",
+    "veoneerus.teamtailor.com",
+    "career.teamtailor.com",
+    "oatly.teamtailor.com",
+    "proxima.teamtailor.com",
+    "savills.teamtailor.com",
+    "polestar.teamtailor.com",
+    "tibber.teamtailor.com",
+    "storytel.teamtailor.com",
+    "mintos.teamtailor.com",
+]
+
 WWR_FEEDS = [
     "https://weworkremotely.com/categories/remote-programming-jobs.rss",
     "https://weworkremotely.com/categories/remote-devops-sysadmin-jobs.rss",

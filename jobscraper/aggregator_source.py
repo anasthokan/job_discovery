@@ -10,6 +10,7 @@ import base64
 import json
 import logging
 import os
+import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -172,6 +173,32 @@ def _adzuna(terms: list[str], location: str, is_remote: bool) -> list[dict]:
     return found
 
 
+def _jooble_salary_text(value) -> str:
+    """Turn Jooble's salary string into text salary_bounds can parse.
+
+    Jooble returns values like "120000 - 150000 USD" (no $). Prefix dollars so
+    the shared salary parser keeps both ends of the range.
+    """
+    text = _blank(value)
+    if not text:
+        return ""
+    cleaned = re.sub(r"\bUSD\b", "", text, flags=re.I).strip(" -")
+    if not cleaned:
+        return ""
+    if "$" in cleaned:
+        return f"Salary: {cleaned}"
+    parts = re.split(r"\s*(?:-|–|—|to)\s*", cleaned, maxsplit=1)
+    marked = []
+    for part in parts:
+        piece = part.strip().strip(",")
+        if not piece:
+            continue
+        marked.append(piece if piece.startswith("$") else f"${piece}")
+    if not marked:
+        return ""
+    return "Salary: " + " - ".join(marked)
+
+
 def _jooble(terms: list[str], location: str, is_remote: bool) -> list[dict]:
     key = _env("JOOBLE_API_KEY")
     if not key:
@@ -179,6 +206,7 @@ def _jooble(terms: list[str], location: str, is_remote: bool) -> list[dict]:
         return []
     found = []
     where = location or "United States"
+    # US keys from jooble.org/api/about use this host; country keys stay regional.
     endpoint = f"https://jooble.org/api/{key}"
     for term in terms:
         keywords = f"{term} remote" if is_remote else term
@@ -201,6 +229,9 @@ def _jooble(terms: list[str], location: str, is_remote: bool) -> list[dict]:
                 break
             for row in rows:
                 ident = str(row.get("id") or row.get("link") or "")
+                snippet = _blank(row.get("snippet")) or ""
+                salary_text = _jooble_salary_text(row.get("salary"))
+                search_text = "\n".join(part for part in (snippet, salary_text) if part)
                 job = _job(
                     ident=f"jooble-{ident}",
                     title=row.get("title") or "",
@@ -210,13 +241,12 @@ def _jooble(terms: list[str], location: str, is_remote: bool) -> list[dict]:
                     url=row.get("link") or "",
                     posted_at=str(row.get("updated") or ""),
                     job_type=row.get("type") or "",
-                    search_text=row.get("snippet") or "",
+                    search_text=search_text,
                     raw=row,
                 )
                 if job:
                     found.append(job)
     return found
-
 
 def _careerjet(terms: list[str], location: str, is_remote: bool) -> list[dict]:
     api_key = _env("CAREERJET_API_KEY")
