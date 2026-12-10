@@ -34,7 +34,9 @@ from jobscraper.boards import (
     ASHBY_BOARDS,
     BAMBOOHR_BOARDS,
     BREEZY_BOARDS,
+    DOVER_SLUGS,
     GREENHOUSE_BOARDS,
+    JAZZHR_SLUGS,
     LEVER_COMPANIES,
     PERSONIO_BOARDS,
     PINPOINT_BOARDS,
@@ -45,6 +47,17 @@ from jobscraper.boards import (
     WORKABLE_ACCOUNTS,
     WORKDAY_BOARDS,
     WWR_FEEDS,
+)
+from jobscraper.feed_sources import (
+    DOVER_MAX_PAGES,
+    OPENTRAIN_API_PAGES,
+    dover_jobs_url,
+    dover_slug_url,
+    jobs_from_dover,
+    jobs_from_opentrain,
+    opentrain_api_url,
+    opentrain_feed_url,
+    scrape as scrape_bulk,
 )
 from jobscraper.items import JobItem
 from jobscraper.job_fields import infer_listing_fields
@@ -387,6 +400,25 @@ class JobsSpider(scrapy.Spider):
                 headers=headers,
             )
 
+        if self._wanted(selected, "Dover"):
+            for slug in DOVER_SLUGS:
+                yield scrapy.Request(
+                    dover_slug_url(slug),
+                    callback=self.parse_dover_slug,
+                    errback=self.errback,
+                    headers=headers,
+                    cb_kwargs={"slug": slug},
+                )
+
+        if self._wanted(selected, "OpenTrain"):
+            yield scrapy.Request(
+                opentrain_feed_url(),
+                callback=self.parse_opentrain,
+                errback=self.errback_opentrain,
+                headers=headers,
+                meta={"download_timeout": 90},
+            )
+
         if self._wanted(selected, "Greenhouse"):
             for board in GREENHOUSE_BOARDS:
                 yield scrapy.Request(
@@ -480,6 +512,18 @@ class JobsSpider(scrapy.Spider):
                     errback=self.errback,
                     headers=xml_headers,
                     cb_kwargs={"company": board},
+                )
+
+        if self._wanted(selected, "JazzHR"):
+            # Widget URL is embed JS; same slug has a structured no-auth XML export.
+            xml_headers = {"Accept": "application/xml, text/xml, */*"}
+            for slug in JAZZHR_SLUGS:
+                yield scrapy.Request(
+                    f"https://app.jazz.co/feeds/export/jobs/{slug}",
+                    callback=self.parse_jazzhr,
+                    errback=self.errback,
+                    headers=xml_headers,
+                    cb_kwargs={"slug": slug},
                 )
 
         if self._wanted(selected, "Pinpoint"):
@@ -591,26 +635,57 @@ class JobsSpider(scrapy.Spider):
                 self.logger.exception("Aggregator scrape failed")
                 agg_rows = []
             for row in agg_rows:
-                location = row.get("location") or ""
-                for item in self._emit(
-                    id=row["id"],
-                    title=row["title"],
-                    company=row["company"],
-                    skills=row.get("skills") or [],
-                    state=parse_state(location),
-                    location=location,
-                    platform=row["platform"],
-                    daysAgo=days_ago(row.get("posted_at")),
-                    url=row["url"],
-                    posted_at=row.get("posted_at") or "",
-                    job_type=row.get("job_type"),
-                    search_text=row.get("search_text") or "",
-                    raw=row.get("raw"),
-                ):
+                for item in self._emit_mapped(row):
+                    yield item
+
+        if selected in ("All", "JobDataPool", "Techmap"):
+            try:
+                bulk_rows = await asyncio.to_thread(
+                    scrape_bulk,
+                    selected,
+                    self.keywords,
+                    is_remote=remote,
+                )
+            except Exception:
+                self.logger.exception("JobDataPool/Techmap scrape failed")
+                bulk_rows = []
+            self.logger.info("JobDataPool/Techmap returned %s jobs", len(bulk_rows))
+            for row in bulk_rows:
+                for item in self._emit_mapped(row):
                     yield item
 
     def errback(self, failure):
         self.logger.warning("Source request failed: %s", failure.value)
+
+    def errback_opentrain(self, failure):
+        self.logger.warning("OpenTrain feed failed: %s", failure.value)
+        return scrapy.Request(
+            opentrain_api_url(),
+            callback=self.parse_opentrain,
+            errback=self.errback,
+            headers={"Accept": "application/json"},
+            meta={"download_timeout": 40, "opentrain_api": True, "page": 1},
+        )
+
+    def _emit_mapped(self, job: dict):
+        if not job or not job.get("title") or not job.get("url"):
+            return
+        location = job.get("location") or ""
+        yield from self._emit(
+            id=str(job.get("id") or job["url"])[:255],
+            title=job["title"],
+            company=job.get("company") or "Unknown",
+            skills=job.get("skills") or [],
+            state=parse_state(location),
+            location=location,
+            platform=job.get("platform") or "",
+            daysAgo=days_ago(job.get("posted_at")),
+            url=job["url"],
+            posted_at=job.get("posted_at") or "",
+            job_type=job.get("job_type") or "",
+            search_text=job.get("search_text") or "",
+            raw=job.get("raw"),
+        )
 
     def _matches(self, title, company, location, skills, extra=""):
         return matches_keywords(
@@ -854,6 +929,52 @@ class JobsSpider(scrapy.Spider):
                 posted_at=posted,
                 search_text=desc,
                 raw=_feed_item_raw(item),
+            )
+
+    def parse_dover_slug(self, response, slug=""):
+        payload = self._json(response)
+        board = str(payload.get("id") or "").strip()
+        if not board:
+            self.logger.warning("Dover slug %s did not resolve to a board", slug)
+            return
+        company = str(payload.get("name") or slug).strip() or slug
+        yield scrapy.Request(
+            dover_jobs_url(board),
+            callback=self.parse_dover,
+            errback=self.errback,
+            headers={"Accept": "application/json"},
+            cb_kwargs={"company": company, "slug": slug, "page": 1},
+        )
+
+    def parse_dover(self, response, company="", slug="", page=1):
+        payload = self._json(response)
+        for job in jobs_from_dover(payload, company=company, slug=slug):
+            yield from self._emit_mapped(job)
+        nxt = payload.get("next") if isinstance(payload, dict) else None
+        if nxt and page < DOVER_MAX_PAGES and (payload.get("results") or []):
+            yield scrapy.Request(
+                response.urljoin(str(nxt)),
+                callback=self.parse_dover,
+                errback=self.errback,
+                headers={"Accept": "application/json"},
+                cb_kwargs={"company": company, "slug": slug, "page": page + 1},
+            )
+
+    def parse_opentrain(self, response):
+        payload = self._json(response)
+        for job in jobs_from_opentrain(payload):
+            yield from self._emit_mapped(job)
+        if not response.meta.get("opentrain_api") or not isinstance(payload, dict):
+            return
+        cursor = payload.get("nextCursor")
+        page = int(response.meta.get("page") or 1)
+        if cursor and page < OPENTRAIN_API_PAGES:
+            yield scrapy.Request(
+                opentrain_api_url(str(cursor)),
+                callback=self.parse_opentrain,
+                errback=self.errback,
+                headers={"Accept": "application/json"},
+                meta={"download_timeout": 40, "opentrain_api": True, "page": page + 1},
             )
 
     def parse_workingnomads(self, response):
@@ -1187,6 +1308,57 @@ class JobsSpider(scrapy.Spider):
                 job_type=(row.get("type") or {}).get("name") if isinstance(row.get("type"), dict) else row.get("type") or "",
                 search_text=row.get("description") or row.get("name") or "",
                 raw=row,
+            )
+
+    def parse_jazzhr(self, response, slug=""):
+        """JazzHR XML export for a company slug (same slug as the basic widget)."""
+        company = (
+            response.xpath("/jobs/company/text()").get()
+            or response.xpath("/*/company/text()").get()
+            or slug.replace("-", " ").title()
+        ).strip()
+        for job in response.xpath("//job"):
+            status = (job.xpath("status/text()").get() or "").strip().lower()
+            if status and status != "open":
+                continue
+            title = (job.xpath("title/text()").get() or "").strip()
+            url = (job.xpath("url/text()").get() or "").strip()
+            if url.startswith("http://"):
+                url = "https://" + url[len("http://") :]
+            if not title or not url:
+                continue
+            city = (job.xpath("city/text()").get() or "").strip()
+            state = (job.xpath("state/text()").get() or "").strip()
+            country = (job.xpath("country/text()").get() or "").strip()
+            location = ", ".join(part for part in (city, state, country) if part) or "United States"
+            dept = (job.xpath("department/text()").get() or "").strip()
+            experience = (job.xpath("experience/text()").get() or "").strip()
+            job_type = (job.xpath("type/text()").get() or "").strip()
+            description = strip_html(" ".join(job.xpath("description//text()").getall()))
+            ident = (job.xpath("id/text()").get() or url).strip()
+            yield from self._emit(
+                id=f"jazzhr-{slug}-{ident}"[:255],
+                title=title,
+                company=company or "Unknown",
+                skills=as_list(dept or experience)[:8],
+                state=parse_state(location),
+                location=location,
+                platform="JazzHR",
+                daysAgo=0,
+                url=url,
+                posted_at="",
+                job_type=job_type,
+                search_text=description,
+                raw={
+                    "id": ident,
+                    "status": status,
+                    "department": dept,
+                    "experience": experience,
+                    "city": city,
+                    "state": state,
+                    "country": country,
+                    "slug": slug,
+                },
             )
 
     def parse_personio(self, response, company=""):

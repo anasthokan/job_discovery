@@ -62,6 +62,11 @@ CATALOG = (
     {"id": "yc", "name": "Y Combinator", "platform": "Y Combinator"},
     {"id": "hackernews", "name": "Hacker News", "platform": "Hacker News"},
     {"id": "usajobs", "name": "USAJobs", "platform": "USAJobs"},
+    {"id": "dover", "name": "Dover", "platform": "Dover"},
+    {"id": "jobdatapool", "name": "JobDataPool", "platform": "JobDataPool"},
+    {"id": "opentrain", "name": "OpenTrain", "platform": "OpenTrain"},
+    {"id": "techmap", "name": "Techmap", "platform": "Techmap"},
+    {"id": "jazzhr", "name": "JazzHR", "platform": "JazzHR"},
 )
 
 BY_ID = {row["id"]: row for row in CATALOG}

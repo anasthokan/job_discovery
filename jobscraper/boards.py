@@ -259,3 +259,34 @@ WWR_FEEDS = [
 ]
 
 REMOTECO_FEED = "https://remote.co/remote-jobs/feed/"
+
+# Public Dover careers slugs (no auth). The jobs route takes the board id, so
+# the spider resolves /api/v1/careers-page-slug/{slug} and then reads
+# /api/v1/careers-page/{id}/jobs. These slugs answered that lookup.
+DOVER_SLUGS = [
+    "habit",
+    "getnexus",
+    "ko-br",
+    "thirdchair",
+    "growthbook",
+    "rotabull",
+    "joindebbie",
+    "permitflow",
+    "uma",
+]
+
+# JazzHR / Resumator company slugs. Same value used by the embed widget
+# https://app.jazz.co/widgets/basic/create/{slug} and the no-auth XML export
+# https://app.jazz.co/feeds/export/jobs/{slug} (and {slug}.applytojob.com).
+JAZZHR_SLUGS = [
+    "intellipro",
+    "cvhcare",
+    "zotecpartners",
+    "billergenie",
+    "foodchainidgroupinc",
+    "prometheusfederalservices",
+    "vdsconsultinggroup",
+    "cinter",
+    "evidencebasedassociates",
+    "superordinarytalentllc",
+]

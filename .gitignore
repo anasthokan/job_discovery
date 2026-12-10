@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 .scrapy/
 data/*.json
+data/jobdatapool-latest.csv
+data/jobdatapool-latest.csv.part
 data/everify_employers.csv
 data/h1b/
 *.egg-info/

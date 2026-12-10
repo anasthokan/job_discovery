@@ -228,6 +228,9 @@ US_SCOPED_PLATFORMS = frozenset({
     "Jooble",
     "Careerjet",
     "USAJobs",
+    "JobDataPool",
+    "OpenTrain",
+    "Techmap",
 })
 
 
