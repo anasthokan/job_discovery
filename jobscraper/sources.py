@@ -67,6 +67,10 @@ CATALOG = (
     {"id": "opentrain", "name": "OpenTrain", "platform": "OpenTrain"},
     {"id": "techmap", "name": "Techmap", "platform": "Techmap"},
     {"id": "jazzhr", "name": "JazzHR", "platform": "JazzHR"},
+    {"id": "homerun", "name": "Homerun", "platform": "Homerun"},
+    {"id": "rippling", "name": "Rippling", "platform": "Rippling"},
+    {"id": "gem", "name": "Gem", "platform": "Gem"},
+    {"id": "join", "name": "Join.com", "platform": "Join.com"},
 )
 
 BY_ID = {row["id"]: row for row in CATALOG}

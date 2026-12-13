@@ -30,18 +30,38 @@ from jobscraper.agent_reach import (
 )
 from jobscraper.aggregator_source import KEYED_PLATFORMS
 from jobscraper.aggregator_source import scrape as scrape_aggregators
+from jobscraper.ats_boards import (
+    ATS_USER_AGENT,
+    JOIN_GRAPHQL_URL,
+    gem_jobs_url,
+    homerun_feed_url,
+    join_company_from_html,
+    join_company_url,
+    join_jobs_body,
+    join_page_count,
+    jobs_from_gem,
+    jobs_from_homerun_xml,
+    jobs_from_join,
+    jobs_from_rippling,
+    rippling_jobs_url,
+    rippling_page_count,
+)
 from jobscraper.boards import (
     ASHBY_BOARDS,
     BAMBOOHR_BOARDS,
     BREEZY_BOARDS,
     DOVER_SLUGS,
+    GEM_BOARDS,
     GREENHOUSE_BOARDS,
+    HOMERUN_BOARDS,
     JAZZHR_SLUGS,
+    JOIN_BOARDS,
     LEVER_COMPANIES,
     PERSONIO_BOARDS,
     PINPOINT_BOARDS,
     RECRUITEE_COMPANIES,
     REMOTECO_FEED,
+    RIPPLING_BOARDS,
     SMARTRECRUITERS_COMPANIES,
     TEAMTAILOR_BOARDS,
     WORKABLE_ACCOUNTS,
@@ -524,6 +544,54 @@ class JobsSpider(scrapy.Spider):
                     errback=self.errback,
                     headers=xml_headers,
                     cb_kwargs={"slug": slug},
+                )
+
+        if self._wanted(selected, "Homerun"):
+            atom_headers = {
+                "Accept": "application/atom+xml, application/xml, text/xml",
+                "User-Agent": ATS_USER_AGENT,
+            }
+            for board in HOMERUN_BOARDS:
+                yield scrapy.Request(
+                    homerun_feed_url(board["slug"]),
+                    callback=self.parse_homerun,
+                    errback=self.errback,
+                    headers=atom_headers,
+                    cb_kwargs={"slug": board["slug"], "company": board["company"]},
+                )
+
+        if self._wanted(selected, "Rippling"):
+            for board in RIPPLING_BOARDS:
+                yield scrapy.Request(
+                    rippling_jobs_url(board["slug"]),
+                    callback=self.parse_rippling,
+                    errback=self.errback,
+                    headers=headers,
+                    cb_kwargs={"slug": board["slug"], "company": board["company"], "page": 0},
+                )
+
+        if self._wanted(selected, "Gem"):
+            for board in GEM_BOARDS:
+                yield scrapy.Request(
+                    gem_jobs_url(board["slug"]),
+                    callback=self.parse_gem,
+                    errback=self.errback,
+                    headers=headers,
+                    cb_kwargs={"slug": board["slug"], "company": board["company"]},
+                )
+
+        if self._wanted(selected, "Join.com"):
+            html_headers = {
+                "Accept": "text/html,application/xhtml+xml",
+                "User-Agent": ATS_USER_AGENT,
+            }
+            for board in JOIN_BOARDS:
+                yield scrapy.Request(
+                    join_company_url(board["slug"]),
+                    callback=self.parse_join_company,
+                    errback=self.errback,
+                    headers=html_headers,
+                    cb_kwargs={"slug": board["slug"], "company": board["company"]},
                 )
 
         if self._wanted(selected, "Pinpoint"):
@@ -1515,6 +1583,75 @@ class JobsSpider(scrapy.Spider):
                 cb_kwargs={"host": host, "company": company},
                 meta={"tt_page": page + 1},
             )
+
+    def parse_homerun(self, response, slug="", company=""):
+        """Homerun Atom feed. The /api/jobs path on the career site is HTML."""
+        if "404.homerun.co" in (response.url or ""):
+            self.logger.warning("Homerun tenant %s is no longer published", slug)
+            return
+        for job in jobs_from_homerun_xml(response.text, slug=slug, company=company):
+            yield from self._emit_mapped(job)
+
+    def parse_rippling(self, response, slug="", company="", page=0):
+        payload = self._json(response)
+        for job in jobs_from_rippling(payload, slug=slug, company=company):
+            yield from self._emit_mapped(job)
+        total_pages = rippling_page_count(payload)
+        if page + 1 < total_pages and page < 4:
+            yield scrapy.Request(
+                rippling_jobs_url(slug, page + 1),
+                callback=self.parse_rippling,
+                errback=self.errback,
+                headers={"Accept": "application/json"},
+                cb_kwargs={"slug": slug, "company": company, "page": page + 1},
+            )
+
+    def parse_gem(self, response, slug="", company=""):
+        payload = self._json(response)
+        for job in jobs_from_gem(payload, slug=slug, company=company):
+            yield from self._emit_mapped(job)
+
+    def _join_jobs_request(self, company_id, slug, company, page=1):
+        return scrapy.Request(
+            JOIN_GRAPHQL_URL,
+            method="POST",
+            body=join_jobs_body(company_id, page),
+            callback=self.parse_join_jobs,
+            errback=self.errback,
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "content-language": "en-us",
+                "Origin": "https://join.com",
+                "User-Agent": ATS_USER_AGENT,
+            },
+            cb_kwargs={
+                "company_id": company_id,
+                "slug": slug,
+                "company": company,
+                "page": page,
+            },
+            dont_filter=True,
+        )
+
+    def parse_join_company(self, response, slug="", company=""):
+        found = join_company_from_html(response.text, slug=slug)
+        if not found:
+            self.logger.warning("Join.com slug %s did not resolve to a company id", slug)
+            return
+        yield self._join_jobs_request(
+            found["id"],
+            slug,
+            found.get("name") or company or slug,
+            page=1,
+        )
+
+    def parse_join_jobs(self, response, company_id=0, slug="", company="", page=1):
+        payload = self._json(response)
+        for job in jobs_from_join(payload, slug=slug, company=company):
+            yield from self._emit_mapped(job)
+        if page < join_page_count(payload) and page < 5:
+            yield self._join_jobs_request(company_id, slug, company, page=page + 1)
 
     def parse_linkedin(self, response):
         if is_antibot(response.text):

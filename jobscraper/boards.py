@@ -290,3 +290,58 @@ JAZZHR_SLUGS = [
     "evidencebasedassociates",
     "superordinarytalentllc",
 ]
+
+# Public Homerun careers. {slug}.homerun.co/api/jobs is the HTML board, not JSON.
+# The no-auth feed is https://feed.homerun.co/{slug}. These tenants currently
+# publish United States roles.
+HOMERUN_BOARDS = [
+    {"slug": "lacabra", "company": "La Cabra"},
+    {"slug": "secfi", "company": "Secfi"},
+    {"slug": "ohohohai", "company": "ohohoh.ai"},
+    {"slug": "thoughtly", "company": "Thoughtly"},
+    {"slug": "abstract-security", "company": "Abstract Security"},
+]
+
+# Public Rippling ATS boards: https://ats.rippling.com/api/v2/board/{slug}/jobs
+RIPPLING_BOARDS = [
+    {"slug": "rippling", "company": "Rippling"},
+    {"slug": "carbon-health", "company": "Carbon Health"},
+    {"slug": "petfolk", "company": "Petfolk"},
+    {"slug": "barrys-careers", "company": "Barry's"},
+    {"slug": "nws", "company": "National Water Services"},
+    {"slug": "joinroot", "company": "Root Insurance"},
+    {"slug": "vulcanforms", "company": "VulcanForms"},
+    {"slug": "aalo-atomics", "company": "Aalo Atomics"},
+    {"slug": "daloopa", "company": "Daloopa"},
+    {"slug": "slangai", "company": "Slang AI"},
+    {"slug": "havenlybrands", "company": "Havenly"},
+    {"slug": "gofishdigital", "company": "Go Fish Digital"},
+]
+
+# Public Gem boards. jobs.gem.com/api/public/v1/boards/{slug}/jobs returns 404.
+# The no-auth JSON list is https://api.gem.com/job_board/v0/{slug}/job_posts/
+GEM_BOARDS = [
+    {"slug": "gem", "company": "Gem"},
+    {"slug": "bilt", "company": "Bilt Rewards"},
+    {"slug": "productboard", "company": "Productboard"},
+    {"slug": "nominal", "company": "Nominal"},
+    {"slug": "onesignal-ats", "company": "OneSignal"},
+    {"slug": "groq", "company": "Groq"},
+    {"slug": "11x-ai", "company": "11x"},
+    {"slug": "modular", "company": "Modular"},
+    {"slug": "littlebird", "company": "Littlebird"},
+    {"slug": "retool", "company": "Retool"},
+    {"slug": "hadrian", "company": "Hadrian"},
+    {"slug": "chef-robotics", "company": "Chef Robotics"},
+]
+
+# Public Join.com boards. api.join.com/v2/companies/{slug}/jobs is not a public
+# route. The careers page publishes the numeric company id, then
+# POST https://join.com/candidate-api/graphql lists the jobs.
+JOIN_BOARDS = [
+    {"slug": "allocator", "company": "Allocator One Group"},
+    {"slug": "telusinternational", "company": "TELUS Digital"},
+    {"slug": "mgid", "company": "MGID"},
+    {"slug": "akvelonus", "company": "Akvelon"},
+    {"slug": "join", "company": "JOIN"},
+]
