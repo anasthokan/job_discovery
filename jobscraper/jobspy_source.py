@@ -111,13 +111,15 @@ def scrape(
     sites: list[str],
     *,
     is_remote: bool = False,
-    results_wanted: int = 15,
-    max_terms: int = 2,
+    results_wanted: int = 10000,
+    max_terms: int | None = None,
 ) -> list[dict]:
     """Return job dicts. Empty list if JobSpy is missing or every site fails."""
     if not sites:
         return []
-    terms = [term.strip() for term in search_terms if term and term.strip()][:max_terms]
+    terms = [term.strip() for term in search_terms if term and term.strip()]
+    if max_terms:
+        terms = terms[: max(int(max_terms), 0)]
     if not terms:
         return []
     try:
@@ -140,11 +142,8 @@ def scrape(
         }
         if "google" in sites:
             kwargs["google_search_term"] = f"{term} jobs near {where}"
-        # Indeed accepts only one of hours_old or is_remote.
         if is_remote:
             kwargs["is_remote"] = True
-        else:
-            kwargs["hours_old"] = 168
         try:
             frame = scrape_jobs(**kwargs)
         except Exception:

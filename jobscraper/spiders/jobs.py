@@ -3,7 +3,7 @@ import json
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import scrapy
 
@@ -12,7 +12,7 @@ from jobscraper.agent_reach import (
     JINA_HEADERS,
     dice_description_from_html,
     dice_detail_url,
-    dice_search_urls,
+    dice_search_url,
     linkedin_board_from_html,
     linkedin_description_from_html,
     smartrecruiters_description,
@@ -20,7 +20,7 @@ from jobscraper.agent_reach import (
     hn_comments_url,
     hn_latest_thread_url,
     is_antibot,
-    linkedin_search_urls,
+    linkedin_search_url,
     parse_dice_search_html,
     parse_hn_comment,
     parse_linkedin_markdown,
@@ -53,10 +53,14 @@ from jobscraper.boards import (
     DOVER_SLUGS,
     GEM_BOARDS,
     GREENHOUSE_BOARDS,
+    HIREHIVE_BOARDS,
     HOMERUN_BOARDS,
     JAZZHR_SLUGS,
+    JOBVITE_BOARDS,
     JOIN_BOARDS,
     LEVER_COMPANIES,
+    MANATAL_BOARDS,
+    PAYLOCITY_BOARDS,
     PERSONIO_BOARDS,
     PINPOINT_BOARDS,
     RECRUITEE_COMPANIES,
@@ -67,10 +71,9 @@ from jobscraper.boards import (
     WORKABLE_ACCOUNTS,
     WORKDAY_BOARDS,
     WWR_FEEDS,
+    ZOHO_BOARDS,
 )
 from jobscraper.feed_sources import (
-    DOVER_MAX_PAGES,
-    OPENTRAIN_API_PAGES,
     dover_jobs_url,
     dover_slug_url,
     jobs_from_dover,
@@ -85,6 +88,33 @@ from jobscraper.salary import salary_bounds
 from jobscraper.jobspy_source import scrape as scrape_jobspy
 from jobscraper.jobspy_source import sites_for_platform
 from jobscraper.locations import muse_location, normalize_scraped_location, parse_state
+from jobscraper.open_sources import (
+    STARTUP_JOB_FEEDS,
+    dailyremote_has_next,
+    dailyremote_page_url,
+    fourdayweek_has_next,
+    fourdayweek_jobs_url,
+    hirehive_has_next,
+    hirehive_jobs_url,
+    jobs_from_dailyremote,
+    jobs_from_fourdayweek,
+    jobs_from_hirehive,
+    jobs_from_jobvite_xml,
+    jobs_from_manatal,
+    jobs_from_paylocity,
+    jobs_from_startup_rss,
+    jobs_from_zoho,
+    jobvite_feed_url,
+    manatal_has_next,
+    manatal_jobs_url,
+    paylocity_board_url,
+    zoho_jobs_url,
+)
+
+PAGE_SAFETY = 5000
+LINKEDIN_PAGE_SIZE = 10
+SMARTRECRUITERS_PAGE_SIZE = 100
+HIMALAYAS_PAGE_SIZE = 20
 
 HTML_RE = re.compile(r"<[^>]+>")
 WS_RE = re.compile(r"\s+")
@@ -290,6 +320,57 @@ class JobsSpider(scrapy.Spider):
             meta={"download_timeout": 40},
         )
 
+    def _muse_request(self, category, page, city_or_state, headers):
+        params = {"page": str(page), "descending": "true", "category": category}
+        if city_or_state and city_or_state != "Remote":
+            params["location"] = city_or_state
+        return scrapy.Request(
+            f"https://www.themuse.com/api/public/jobs?{urlencode(params)}",
+            callback=self.parse_muse,
+            errback=self.errback,
+            headers=headers,
+            cb_kwargs={"category": category, "page": page, "location": city_or_state},
+        )
+
+    def _himalayas_request(self, cursor, headers):
+        query = f"limit={HIMALAYAS_PAGE_SIZE}"
+        if cursor:
+            query += f"&cursor={quote(str(cursor), safe='')}"
+        return scrapy.Request(
+            f"https://himalayas.app/jobs/api?{query}",
+            callback=self.parse_himalayas,
+            errback=self.errback,
+            headers=headers,
+            cb_kwargs={"cursor": cursor or ""},
+        )
+
+    def _smartrecruiters_request(self, company, offset, headers):
+        query = urlencode({"limit": SMARTRECRUITERS_PAGE_SIZE, "offset": offset})
+        return scrapy.Request(
+            f"https://api.smartrecruiters.com/v1/companies/{company}/postings?{query}",
+            callback=self.parse_smartrecruiters,
+            errback=self.errback,
+            headers=headers,
+            cb_kwargs={"company": company, "offset": offset},
+        )
+
+    def _linkedin_search_request(self, query, location, remote, start):
+        request = self._jina_request(linkedin_search_url(query, location, remote, start), self.parse_linkedin)
+        request.cb_kwargs.update(
+            {"query": query, "location": location, "remote": remote, "start": start}
+        )
+        return request
+
+    def _dice_search_request(self, query, location, page):
+        return scrapy.Request(
+            dice_search_url(query, location, page),
+            callback=self.parse_dice,
+            errback=self.errback,
+            headers=DICE_HEADERS,
+            meta={"download_timeout": 40},
+            cb_kwargs={"query": query, "location": location, "page": page},
+        )
+
     def _workday_request(self, board, offset, first_id=""):
         body = json.dumps(
             {
@@ -366,34 +447,19 @@ class JobsSpider(scrapy.Spider):
 
         if self._wanted(selected, "The Muse"):
             for category in MUSE_CATEGORIES:
-                for page in range(10):
-                    params = {"page": str(page), "descending": "true", "category": category}
-                    if city_or_state and city_or_state != "Remote":
-                        params["location"] = city_or_state
-                    yield scrapy.Request(
-                        f"https://www.themuse.com/api/public/jobs?{urlencode(params)}",
-                        callback=self.parse_muse,
-                        errback=self.errback,
-                        headers=headers,
-                    )
+                yield self._muse_request(category, 0, city_or_state, headers)
 
         if self._wanted(selected, "Arbeitnow"):
-            for page in range(1, 25):
-                yield scrapy.Request(
-                    f"https://www.arbeitnow.com/api/job-board-api?page={page}",
-                    callback=self.parse_arbeitnow,
-                    errback=self.errback,
-                    headers=headers,
-                )
+            yield scrapy.Request(
+                "https://www.arbeitnow.com/api/job-board-api?page=1",
+                callback=self.parse_arbeitnow,
+                errback=self.errback,
+                headers=headers,
+                cb_kwargs={"page": 1},
+            )
 
         if self._wanted(selected, "Himalayas"):
-            for offset in range(0, 1000, 100):
-                yield scrapy.Request(
-                    f"https://himalayas.app/jobs/api?limit=100&offset={offset}",
-                    callback=self.parse_himalayas,
-                    errback=self.errback,
-                    headers=headers,
-                )
+            yield self._himalayas_request("", headers)
 
         if self._wanted(selected, "We Work Remotely"):
             for feed in WWR_FEEDS:
@@ -471,13 +537,7 @@ class JobsSpider(scrapy.Spider):
 
         if self._wanted(selected, "SmartRecruiters"):
             for company in SMARTRECRUITERS_COMPANIES:
-                yield scrapy.Request(
-                    f"https://api.smartrecruiters.com/v1/companies/{company}/postings",
-                    callback=self.parse_smartrecruiters,
-                    errback=self.errback,
-                    headers=headers,
-                    cb_kwargs={"company": company},
-                )
+                yield self._smartrecruiters_request(company, 0, headers)
 
         if self._wanted(selected, "Workable"):
             for account in WORKABLE_ACCOUNTS:
@@ -614,34 +674,105 @@ class JobsSpider(scrapy.Spider):
                     cb_kwargs={"host": host, "company": host.split(".")[0]},
                 )
 
+        board_headers = {"Accept": "application/json", "User-Agent": ATS_USER_AGENT}
+        html_headers = {
+            "Accept": "text/html,application/xhtml+xml",
+            "User-Agent": ATS_USER_AGENT,
+        }
+        if self._wanted(selected, "4 Day Week"):
+            query = " ".join(self.keywords)
+            yield scrapy.Request(
+                fourdayweek_jobs_url(1, query),
+                callback=self.parse_fourdayweek,
+                errback=self.errback,
+                headers=board_headers,
+                cb_kwargs={"page": 1, "query": query},
+            )
+
+        if self._wanted(selected, "Startup Jobs"):
+            for feed in STARTUP_JOB_FEEDS:
+                yield scrapy.Request(
+                    feed,
+                    callback=self.parse_startup_jobs,
+                    errback=self.errback,
+                    headers=rss_headers,
+                )
+
+        if self._wanted(selected, "DailyRemote"):
+            yield scrapy.Request(
+                dailyremote_page_url(1),
+                callback=self.parse_dailyremote,
+                errback=self.errback,
+                headers=html_headers,
+                cb_kwargs={"page": 1},
+            )
+
+        if self._wanted(selected, "Manatal"):
+            for board in MANATAL_BOARDS:
+                yield scrapy.Request(
+                    manatal_jobs_url(board["slug"], 1),
+                    callback=self.parse_manatal,
+                    errback=self.errback,
+                    headers=board_headers,
+                    cb_kwargs={"slug": board["slug"], "company": board["company"], "page": 1},
+                )
+
+        if self._wanted(selected, "HireHive"):
+            for board in HIREHIVE_BOARDS:
+                yield scrapy.Request(
+                    hirehive_jobs_url(board["slug"], 1),
+                    callback=self.parse_hirehive,
+                    errback=self.errback,
+                    headers=board_headers,
+                    cb_kwargs={"slug": board["slug"], "company": board["company"], "page": 1},
+                )
+
+        if self._wanted(selected, "Jobvite"):
+            for board in JOBVITE_BOARDS:
+                yield scrapy.Request(
+                    jobvite_feed_url(board["company_id"]),
+                    callback=self.parse_jobvite,
+                    errback=self.errback,
+                    headers={"Accept": "application/xml, text/xml", "User-Agent": ATS_USER_AGENT},
+                    meta={"download_timeout": 120},
+                    cb_kwargs={"company_id": board["company_id"], "company": board["company"]},
+                )
+
+        if self._wanted(selected, "Paylocity"):
+            for board in PAYLOCITY_BOARDS:
+                yield scrapy.Request(
+                    paylocity_board_url(board),
+                    callback=self.parse_paylocity,
+                    errback=self.errback,
+                    headers=html_headers,
+                    cb_kwargs={
+                        "host": board["host"],
+                        "slug": board["slug"],
+                        "company": board["company"],
+                    },
+                )
+
+        if self._wanted(selected, "Zoho Recruit"):
+            for board in ZOHO_BOARDS:
+                yield scrapy.Request(
+                    zoho_jobs_url(board["host"], board["page"]),
+                    callback=self.parse_zoho,
+                    errback=self.errback,
+                    headers=board_headers,
+                    cb_kwargs={"host": board["host"], "company": board["company"]},
+                )
+
         queries = self._search_queries()
         where = self._search_location()
         remote = self.location == "Remote"
-        # A few pages per search so a full run can pass 1,000 saved US jobs.
-        linkedin_pages = None if self.keywords and len(self.keywords) <= 3 else 3
-        dice_pages = None if self.keywords and len(self.keywords) <= 3 else 2
 
         if self._wanted(selected, "LinkedIn"):
             for query in queries:
-                urls = linkedin_search_urls(query, where, remote)
-                if linkedin_pages:
-                    urls = urls[:linkedin_pages]
-                for url in urls:
-                    yield self._jina_request(url, self.parse_linkedin)
+                yield self._linkedin_search_request(query, where, remote, 0)
 
         if self._wanted(selected, "Dice"):
             for query in queries:
-                urls = dice_search_urls(query, where)
-                if dice_pages:
-                    urls = urls[:dice_pages]
-                for url in urls:
-                    yield scrapy.Request(
-                        url,
-                        callback=self.parse_dice,
-                        errback=self.errback,
-                        headers=DICE_HEADERS,
-                        meta={"download_timeout": 40},
-                    )
+                yield self._dice_search_request(query, where, 1)
 
         if self._wanted(selected, "Y Combinator"):
             yield self._jina_request(yc_jobs_url(), self.parse_yc)
@@ -656,7 +787,6 @@ class JobsSpider(scrapy.Spider):
 
         jobspy_sites = sites_for_platform(selected)
         if jobspy_sites:
-            single_board = selected != "All"
             try:
                 rows = await asyncio.to_thread(
                     scrape_jobspy,
@@ -664,8 +794,8 @@ class JobsSpider(scrapy.Spider):
                     where,
                     jobspy_sites,
                     is_remote=remote,
-                    results_wanted=80 if single_board else 40,
-                    max_terms=8 if single_board else 6,
+                    results_wanted=10000,
+                    max_terms=None,
                 )
             except Exception:
                 self.logger.exception("JobSpy scrape failed")
@@ -879,9 +1009,10 @@ class JobsSpider(scrapy.Spider):
                 raw=row,
             )
 
-    def parse_muse(self, response):
+    def parse_muse(self, response, category="", page=0, location=""):
         payload = self._json(response)
-        for row in payload.get("results") or []:
+        results = payload.get("results") or []
+        for row in results:
             locations = row.get("locations") or []
             location = ", ".join(loc.get("name", "") for loc in locations if loc.get("name")) or "Remote"
             posted = row.get("publication_date") or ""
@@ -903,10 +1034,18 @@ class JobsSpider(scrapy.Spider):
                 search_text=row.get("contents") or "",
                 raw=row,
             )
+        try:
+            page_count = int(payload.get("page_count") or 0)
+        except (TypeError, ValueError):
+            page_count = 0
+        next_page = int(page) + 1
+        if results and next_page < PAGE_SAFETY and (page_count <= 0 or next_page < page_count):
+            yield self._muse_request(category, next_page, location, {"Accept": "application/json"})
 
-    def parse_arbeitnow(self, response):
+    def parse_arbeitnow(self, response, page=1):
         payload = self._json(response)
-        for row in payload.get("data") or []:
+        rows = payload.get("data") or []
+        for row in rows:
             location = row.get("location") or ("Remote" if row.get("remote") else "")
             if row.get("remote") and "remote" not in location.lower():
                 location = f"{location}, Remote" if location else "Remote"
@@ -926,10 +1065,24 @@ class JobsSpider(scrapy.Spider):
                 search_text=row.get("description") or "",
                 raw=row,
             )
+        next_url = ""
+        links = payload.get("links") if isinstance(payload, dict) else None
+        if isinstance(links, dict):
+            next_url = str(links.get("next") or "").strip()
+        next_page = int(page) + 1
+        if rows and next_page < PAGE_SAFETY:
+            yield scrapy.Request(
+                next_url or f"https://www.arbeitnow.com/api/job-board-api?page={next_page}",
+                callback=self.parse_arbeitnow,
+                errback=self.errback,
+                headers={"Accept": "application/json"},
+                cb_kwargs={"page": next_page},
+            )
 
-    def parse_himalayas(self, response):
+    def parse_himalayas(self, response, cursor=""):
         payload = self._json(response)
-        for row in payload.get("jobs") or []:
+        rows = payload.get("jobs") or []
+        for row in rows:
             location = ", ".join(as_list(row.get("locationRestrictions"))) or "Remote"
             posted = row.get("pubDate") or ""
             yield from self._emit(
@@ -947,6 +1100,12 @@ class JobsSpider(scrapy.Spider):
                 search_text=f"{row.get('excerpt') or ''} {row.get('description') or ''}",
                 raw=row,
             )
+        next_cursor = str(payload.get("nextCursor") or "").strip() if isinstance(payload, dict) else ""
+        page = int(response.meta.get("him_page") or 1)
+        if rows and next_cursor and next_cursor != cursor and page < PAGE_SAFETY * 4:
+            request = self._himalayas_request(next_cursor, {"Accept": "application/json"})
+            request.meta["him_page"] = page + 1
+            yield request
 
     def parse_wwr(self, response):
         for item in response.xpath("//item"):
@@ -1019,7 +1178,7 @@ class JobsSpider(scrapy.Spider):
         for job in jobs_from_dover(payload, company=company, slug=slug):
             yield from self._emit_mapped(job)
         nxt = payload.get("next") if isinstance(payload, dict) else None
-        if nxt and page < DOVER_MAX_PAGES and (payload.get("results") or []):
+        if nxt and page < PAGE_SAFETY and (payload.get("results") or []):
             yield scrapy.Request(
                 response.urljoin(str(nxt)),
                 callback=self.parse_dover,
@@ -1036,7 +1195,7 @@ class JobsSpider(scrapy.Spider):
             return
         cursor = payload.get("nextCursor")
         page = int(response.meta.get("page") or 1)
-        if cursor and page < OPENTRAIN_API_PAGES:
+        if cursor and page < PAGE_SAFETY:
             yield scrapy.Request(
                 opentrain_api_url(str(cursor)),
                 callback=self.parse_opentrain,
@@ -1154,9 +1313,10 @@ class JobsSpider(scrapy.Spider):
                 raw=row,
             )
 
-    def parse_smartrecruiters(self, response, company=""):
+    def parse_smartrecruiters(self, response, company="", offset=0):
         payload = self._json(response)
-        for row in payload.get("content") or []:
+        rows = payload.get("content") or []
+        for row in rows:
             loc = row.get("location") or {}
             parts = [loc.get("city") or "", loc.get("region") or "", loc.get("country") or ""]
             location = ", ".join(part for part in parts if part) or "Remote"
@@ -1185,6 +1345,14 @@ class JobsSpider(scrapy.Spider):
                     }
                 },
             )
+        try:
+            total = int(payload.get("totalFound") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        next_offset = int(offset) + SMARTRECRUITERS_PAGE_SIZE
+        more = len(rows) >= SMARTRECRUITERS_PAGE_SIZE or (total and next_offset < total)
+        if rows and more and next_offset < PAGE_SAFETY * SMARTRECRUITERS_PAGE_SIZE:
+            yield self._smartrecruiters_request(company, next_offset, {"Accept": "application/json"})
 
     def parse_workable(self, response, company=""):
         payload = self._json(response)
@@ -1260,7 +1428,7 @@ class JobsSpider(scrapy.Spider):
                 search_text=f"{row.get('title') or ''} {location}",
                 raw=row,
             )
-        if len(rows) >= 20 and offset < 80:
+        if len(rows) >= 20 and offset + 20 < PAGE_SAFETY * 20:
             yield self._workday_request(board, offset + 20, first_id or lead)
 
     def parse_bamboohr(self, response, company=""):
@@ -1574,7 +1742,7 @@ class JobsSpider(scrapy.Spider):
             )
         next_url = str((payload or {}).get("next_url") or "").strip() if isinstance(payload, dict) else ""
         page = int(response.meta.get("tt_page") or 1)
-        if next_url and page < 3:
+        if next_url and page < PAGE_SAFETY:
             yield scrapy.Request(
                 next_url,
                 callback=self.parse_teamtailor,
@@ -1597,7 +1765,7 @@ class JobsSpider(scrapy.Spider):
         for job in jobs_from_rippling(payload, slug=slug, company=company):
             yield from self._emit_mapped(job)
         total_pages = rippling_page_count(payload)
-        if page + 1 < total_pages and page < 4:
+        if page + 1 < total_pages and page < PAGE_SAFETY:
             yield scrapy.Request(
                 rippling_jobs_url(slug, page + 1),
                 callback=self.parse_rippling,
@@ -1650,14 +1818,82 @@ class JobsSpider(scrapy.Spider):
         payload = self._json(response)
         for job in jobs_from_join(payload, slug=slug, company=company):
             yield from self._emit_mapped(job)
-        if page < join_page_count(payload) and page < 5:
+        if page < join_page_count(payload) and page < PAGE_SAFETY:
             yield self._join_jobs_request(company_id, slug, company, page=page + 1)
 
-    def parse_linkedin(self, response):
+    def parse_fourdayweek(self, response, page=1, query=""):
+        payload = self._json(response)
+        for job in jobs_from_fourdayweek(payload):
+            yield from self._emit_mapped(job)
+        if fourdayweek_has_next(payload) and page < PAGE_SAFETY:
+            yield scrapy.Request(
+                fourdayweek_jobs_url(page + 1, query),
+                callback=self.parse_fourdayweek,
+                errback=self.errback,
+                headers={"Accept": "application/json", "User-Agent": ATS_USER_AGENT},
+                cb_kwargs={"page": page + 1, "query": query},
+            )
+
+    def parse_startup_jobs(self, response):
+        for job in jobs_from_startup_rss(response.text):
+            yield from self._emit_mapped(job)
+
+    def parse_dailyremote(self, response, page=1):
+        for job in jobs_from_dailyremote(response.text):
+            yield from self._emit_mapped(job)
+        if dailyremote_has_next(response.text, page) and page < PAGE_SAFETY * 20:
+            yield scrapy.Request(
+                dailyremote_page_url(page + 1),
+                callback=self.parse_dailyremote,
+                errback=self.errback,
+                headers={"Accept": "text/html", "User-Agent": ATS_USER_AGENT},
+                cb_kwargs={"page": page + 1},
+            )
+
+    def parse_manatal(self, response, slug="", company="", page=1):
+        payload = self._json(response)
+        for job in jobs_from_manatal(payload, slug=slug, company=company):
+            yield from self._emit_mapped(job)
+        if manatal_has_next(payload, page) and page < PAGE_SAFETY:
+            yield scrapy.Request(
+                manatal_jobs_url(slug, page + 1),
+                callback=self.parse_manatal,
+                errback=self.errback,
+                headers={"Accept": "application/json", "User-Agent": ATS_USER_AGENT},
+                cb_kwargs={"slug": slug, "company": company, "page": page + 1},
+            )
+
+    def parse_hirehive(self, response, slug="", company="", page=1):
+        payload = self._json(response)
+        for job in jobs_from_hirehive(payload, slug=slug, company=company):
+            yield from self._emit_mapped(job)
+        if hirehive_has_next(payload, page) and page < PAGE_SAFETY:
+            yield scrapy.Request(
+                hirehive_jobs_url(slug, page + 1),
+                callback=self.parse_hirehive,
+                errback=self.errback,
+                headers={"Accept": "application/json", "User-Agent": ATS_USER_AGENT},
+                cb_kwargs={"slug": slug, "company": company, "page": page + 1},
+            )
+
+    def parse_jobvite(self, response, company_id="", company=""):
+        for job in jobs_from_jobvite_xml(response.text, company_id=company_id, company=company):
+            yield from self._emit_mapped(job)
+
+    def parse_paylocity(self, response, host="", slug="", company=""):
+        for job in jobs_from_paylocity(response.text, host=host, slug=slug, company=company):
+            yield from self._emit_mapped(job)
+
+    def parse_zoho(self, response, host="", company=""):
+        for job in jobs_from_zoho(self._json(response), host=host, company=company):
+            yield from self._emit_mapped(job)
+
+    def parse_linkedin(self, response, query="", location="", remote=False, start=0):
         if is_antibot(response.text):
             self.logger.warning("LinkedIn Jina Reader returned an antibot page")
             return
-        for job in parse_linkedin_markdown(response.text):
+        jobs = parse_linkedin_markdown(response.text)
+        for job in jobs:
             match = re.search(r"(\d{6,})", job.get("url") or job.get("id") or "")
             if not match:
                 continue
@@ -1669,6 +1905,9 @@ class JobsSpider(scrapy.Spider):
                 cb_kwargs={"job": job},
                 meta={"download_timeout": 25},
             )
+        next_start = int(start) + LINKEDIN_PAGE_SIZE
+        if jobs and query and next_start < PAGE_SAFETY * LINKEDIN_PAGE_SIZE:
+            yield self._linkedin_search_request(query, location, remote, next_start)
 
     def _dice_items(self, job, description):
         source = dict(job.get("raw") or {})
@@ -1690,11 +1929,12 @@ class JobsSpider(scrapy.Spider):
             raw=source or None,
         )
 
-    def parse_dice(self, response):
+    def parse_dice(self, response, query="", location="", page=1):
         if is_antibot(response.text):
             self.logger.warning("Dice search returned an antibot page")
             return
-        for job in parse_dice_search_html(response.text):
+        jobs = parse_dice_search_html(response.text)
+        for job in jobs:
             yield scrapy.Request(
                 dice_detail_url(job["url"]),
                 callback=self.parse_dice_detail,
@@ -1703,6 +1943,9 @@ class JobsSpider(scrapy.Spider):
                 cb_kwargs={"job": job},
                 meta={"download_timeout": 25},
             )
+        next_page = int(page) + 1
+        if jobs and query and next_page <= PAGE_SAFETY:
+            yield self._dice_search_request(query, location, next_page)
 
     def parse_dice_detail(self, response, job):
         if is_antibot(response.text):
@@ -1813,17 +2056,18 @@ class JobsSpider(scrapy.Spider):
         if not story_id:
             return
         query = " ".join(self.keywords)
-        for page in (0, 1):
-            yield scrapy.Request(
-                hn_comments_url(story_id, query, page),
-                callback=self.parse_hn_comments,
-                errback=self.errback,
-                headers={"Accept": "application/json"},
-            )
+        yield scrapy.Request(
+            hn_comments_url(story_id, query, 0),
+            callback=self.parse_hn_comments,
+            errback=self.errback,
+            headers={"Accept": "application/json"},
+            cb_kwargs={"story_id": story_id, "query": query, "page": 0},
+        )
 
-    def parse_hn_comments(self, response):
+    def parse_hn_comments(self, response, story_id="", query="", page=0):
         payload = self._json(response)
-        for hit in payload.get("hits") or []:
+        hits = payload.get("hits") or []
+        for hit in hits:
             job = parse_hn_comment(hit)
             if not job:
                 continue
@@ -1840,4 +2084,17 @@ class JobsSpider(scrapy.Spider):
                 posted_at=job["posted_at"],
                 search_text=job.get("search_text") or "",
                 raw=hit,
+            )
+        try:
+            total_pages = int(payload.get("nbPages") or 0)
+        except (TypeError, ValueError):
+            total_pages = 0
+        next_page = int(page) + 1
+        if hits and story_id and next_page < PAGE_SAFETY and (total_pages <= 0 or next_page < total_pages):
+            yield scrapy.Request(
+                hn_comments_url(story_id, query, next_page),
+                callback=self.parse_hn_comments,
+                errback=self.errback,
+                headers={"Accept": "application/json"},
+                cb_kwargs={"story_id": story_id, "query": query, "page": next_page},
             )

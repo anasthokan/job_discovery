@@ -43,12 +43,13 @@ from jobscraper.document_convert import (
 from jobscraper.jd_to_cv import JobToCvError, build_cv_from_job
 from jobscraper.job_fields import (
     EXPERIENCE_LEVELS,
-    WORK_MODELS,
+    _JOB_TYPE_ALIASES,
+    _LEVEL_ALIASES,
+    _WORK_ALIASES,
     apply_listing_filters,
     infer_listing_fields,
 )
 from jobscraper.locations import (
-    DROPDOWN_STATES,
     US_SCOPED_PLATFORMS,
     is_usa_job,
     matches_city_filter,
@@ -64,7 +65,7 @@ from jobscraper.recommend import (
 )
 from jobscraper.search import search_jobs, tokens as search_tokens
 from jobscraper.resume_parser import ResumeParseError, parse_resume_bytes, parse_resume_text
-from jobscraper.sources import list_job_boards, list_sources, platform_filter_values, set_source_status
+from jobscraper.sources import list_sources, platform_filter_values, saved_job_boards, set_source_status
 from jobscraper.db import (
     close_conn as close_mysql,
     enrich_jobs_everify,
@@ -79,6 +80,7 @@ from jobscraper.db import (
     load_candidate as load_candidate_mysql,
     attach_descriptions,
     attach_raw_descriptions,
+    listing_filter_values,
     load_jobs as load_jobs_mysql,
     load_jobs_by_title,
     mysql_configured,
@@ -97,7 +99,6 @@ DATA_FILE = ROOT / "data" / "jobs.json"
 INDEX_FILE = ROOT / "index.html"
 DASHBOARD_FILE = ROOT / "dashboard.html"
 SCRAPE_LOCK = threading.Lock()
-SCRAPE_TIMEOUT = 3600  # 60 minutes; a full All crawl must finish or the whole run is discarded
 _LAST_SCRAPE: dict = {"ok": None, "error": None, "count": None, "db_total": None}
 log = logging.getLogger("job-discovery")
 USAJOBS_CACHE_TTL = 3600
@@ -126,6 +127,16 @@ def _env(name: str, default: str = "") -> str:
 
 def _truthy(name: str, default: str = "true") -> bool:
     return _env(name, default).lower() not in {"0", "false", "no", "off"}
+
+
+def _scrape_timeout() -> int | None:
+    """Seconds before a crawl is killed. 0 or blank means wait until the crawl finishes."""
+    raw = _env("SCRAPE_TIMEOUT", "0") or "0"
+    try:
+        seconds = int(raw)
+    except ValueError:
+        seconds = 0
+    return seconds if seconds > 0 else None
 
 
 def _schedule_hours() -> list[int]:
@@ -1015,7 +1026,7 @@ def run_spider(keywords: str, location: str, platform: str, city: str = "") -> N
             cwd=ROOT,
             capture_output=True,
             text=True,
-            timeout=SCRAPE_TIMEOUT,
+            timeout=_scrape_timeout(),
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
@@ -1208,34 +1219,227 @@ def dashboard_page():
     return FileResponse(DASHBOARD_FILE)
 
 
+_FILTER_LABELS = {
+    "work_model": {
+        "onsite": "Onsite",
+        "hybrid": "Hybrid",
+        "remote": "Remote anywhere in the US",
+    },
+    "job_type": {
+        "fulltime": "Full-time",
+        "contract": "Contract",
+        "parttime": "Part-time",
+        "internship": "Internship",
+    },
+    "h1b_sponsorship": {"yes": "Yes (offers H-1B)", "no": "No (no H-1B)"},
+    "e_verified": {"true": "Yes (E-Verified only)", "false": "No (not E-Verified)"},
+    "clearance_required": {
+        "yes": "Yes (clearance required)",
+        "no": "No (no clearance needed)",
+    },
+}
+_FILTER_ORDER = {
+    "work_model": ("onsite", "hybrid", "remote"),
+    "job_type": ("fulltime", "contract", "parttime", "internship"),
+    "experience_level": EXPERIENCE_LEVELS,
+    "h1b_sponsorship": ("yes", "no"),
+    "e_verified": ("true", "false"),
+    "clearance_required": ("yes", "no"),
+    "us_citizen_required": ("yes", "no"),
+}
+
+
+def _saved_choice(kind: str, raw: str) -> str | None:
+    """Canonical jobs-query value for one stored cell. None drops a blank."""
+    text = str(raw or "").strip()
+    key = text.lower()
+    if not key or key == "unknown":
+        return None
+    if kind == "work_model":
+        return _WORK_ALIASES.get(key, text)
+    if kind == "job_type":
+        return _JOB_TYPE_ALIASES.get(key, text)
+    if kind == "experience_level":
+        return _LEVEL_ALIASES.get(key, text)
+    if kind == "e_verified":
+        if key in {"true", "yes", "1"}:
+            return "true"
+        if key in {"false", "no", "0"}:
+            return "false"
+        return None
+    if kind in {"h1b_sponsorship", "clearance_required", "us_citizen_required"}:
+        if key in {"yes", "y", "true", "1"}:
+            return "yes"
+        if key in {"no", "n", "false", "0"}:
+            return "no"
+        return text
+    return text
+
+
+def _saved_values(kind: str, raw_values: list) -> list[str]:
+    seen: list[str] = []
+    found: set[str] = set()
+    for raw in raw_values or []:
+        value = _saved_choice(kind, str(raw or ""))
+        if value is None or value in found:
+            continue
+        found.add(value)
+        seen.append(value)
+    preferred = {name: index for index, name in enumerate(_FILTER_ORDER.get(kind, ()))}
+    seen.sort(key=lambda item: (0, preferred[item]) if item in preferred else (1, item.lower()))
+    return seen
+
+
+def _choice_options(kind: str, raw_values: list) -> list[dict]:
+    labels = _FILTER_LABELS.get(kind, {})
+    return [
+        {"value": value, "label": labels.get(value, value)}
+        for value in _saved_values(kind, raw_values)
+    ]
+
+
+def _state_options(raw_values: list) -> list[dict]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values or []:
+        name = str(raw or "").strip()
+        key = name.lower()
+        if not key or key in {"unknown", "all"} or key in seen:
+            continue
+        seen.add(key)
+        names.append("Remote" if key == "remote" else name)
+    names.sort(key=lambda name: (0 if name.lower() == "remote" else 1, name.lower()))
+    return [{"value": name, "label": name} for name in names]
+
+
+def _years_max(saved: dict) -> int:
+    high = saved.get("years_max")
+    if high is None:
+        return 0
+    try:
+        return max(0, int(high))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _dashboard_filters(saved: dict, boards: list[dict]) -> list[dict]:
+    """Explore Jobs menus. Options are values stored on saved jobs."""
+    ceiling = _years_max(saved)
+    return [
+        {
+            "id": "location",
+            "label": "Location",
+            "control": "location",
+            "country": {"value": "US", "label": "United States"},
+            "all": {"label": "All locations within the US", "query": "state", "value": "All"},
+            "city": {"query": "city", "placeholder": "Enter a city or area"},
+            "query": "state",
+            "options": _state_options(saved.get("states") or []),
+        },
+        {
+            "id": "job_boards",
+            "label": "Job boards",
+            "control": "multi",
+            "query": "platform",
+            "all": {"label": "All job boards", "value": "All"},
+            "search": {"query": "q", "placeholder": "Search job boards..."},
+            "options": [
+                {"value": row["id"], "label": row["name"], "platform": row["platform"]}
+                for row in boards
+            ],
+        },
+        {
+            "id": "work_model",
+            "label": "Work model",
+            "control": "multi",
+            "query": "work_model",
+            "options": _choice_options("work_model", saved.get("work_models") or []),
+        },
+        {
+            "id": "job_type",
+            "label": "Job type",
+            "control": "multi",
+            "query": "job_type",
+            "options": _choice_options("job_type", saved.get("job_types") or []),
+        },
+        {
+            "id": "experience_level",
+            "label": "Experience level",
+            "control": "multi",
+            "query": "experience_level",
+            "options": _choice_options("experience_level", saved.get("experience_levels") or []),
+        },
+        {
+            "id": "h1b_sponsorship",
+            "label": "H-1B sponsorship",
+            "control": "single",
+            "query": "h1b_sponsorship",
+            "options": _choice_options("h1b_sponsorship", saved.get("h1b_sponsorship") or []),
+        },
+        {
+            "id": "e_verified",
+            "label": "E-Verified",
+            "control": "single",
+            "query": "e_verified",
+            "options": _choice_options("e_verified", saved.get("e_verified") or []),
+        },
+        {
+            "id": "clearance_required",
+            "label": "Clearance required",
+            "control": "single",
+            "query": "clearance_required",
+            "options": _choice_options("clearance_required", saved.get("clearance_required") or []),
+        },
+        {
+            "id": "years",
+            "label": "Years of experience",
+            "control": "range",
+            "query": "years",
+            "title": "Required experience",
+            "min": 0,
+            "max": ceiling,
+            "step": 1,
+            "default": 0,
+            "unit": "years",
+            "open_to_all": {"label": "Open to all", "omit": True},
+        },
+    ]
+
+
 @app.get("/api/filters")
 def filters():
-    boards = list_job_boards()
+    saved = listing_filter_values()
+    boards = saved_job_boards(saved.get("platforms") or [])
+    menus = _dashboard_filters(saved, boards)
+    by_id = {row["id"]: row for row in menus}
+    states = [row["value"] for row in by_id["location"]["options"]]
+    years_max = by_id["years"]["max"]
     return {
-        "states": ["All", "Remote", *DROPDOWN_STATES],
+        "states": ["All", *states],
         "platforms": ["All", *[row["platform"] for row in boards]],
         "job_boards": boards,
         "days": [1, 3, 7, 30],
-        "work_models": list(WORK_MODELS),
-        "job_types": [
-            {"value": "fulltime", "label": "Full-time"},
-            {"value": "contract", "label": "Contract"},
-            {"value": "parttime", "label": "Part-time"},
-            {"value": "internship", "label": "Internship"},
-        ],
-        "experience_levels": list(EXPERIENCE_LEVELS),
-        "h1b_sponsorship": ["yes", "no"],
-        "clearance_required": ["yes", "no"],
-        "us_citizen_required": ["yes", "no"],
+        "work_models": [row["value"] for row in by_id["work_model"]["options"]],
+        "job_types": by_id["job_type"]["options"],
+        "experience_levels": [row["value"] for row in by_id["experience_level"]["options"]],
+        "h1b_sponsorship": [row["value"] for row in by_id["h1b_sponsorship"]["options"]],
+        "clearance_required": [row["value"] for row in by_id["clearance_required"]["options"]],
+        "us_citizen_required": _saved_values(
+            "us_citizen_required", saved.get("us_citizen_required") or []
+        ),
+        "e_verified": [row["value"] for row in by_id["e_verified"]["options"]],
+        "years": {"min": 0, "max": years_max, "step": 1, "default": 0},
+        "filters": menus,
     }
 
 
 @app.get("/api/filters/job-boards")
 def job_board_filters(
-    q: str = Query("", description="Search job boards by name. Empty returns every source."),
+    q: str = Query("", description="Search job boards that have at least one saved job."),
 ):
-    """Job boards dropdown. Every scrape source, plus ezyjobs Platform."""
-    rows = list_job_boards(q)
+    """Job boards dropdown. Only platforms stored on a saved job."""
+    saved = listing_filter_values()
+    rows = saved_job_boards(saved.get("platforms") or [], q)
     return {"job_boards": rows, "count": len(rows), "query": q.strip()}
 
 

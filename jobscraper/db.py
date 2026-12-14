@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import threading
+import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -1272,36 +1273,46 @@ def upsert_jobs(jobs: list[dict]) -> int:
                     cur,
                     {row["company_key"]: row["company"] for row in rows if row["company_key"]},
                 )
-                payload = [
-                    (
-                        row["public_id"],
-                        row["source_id"],
-                        row["title"],
-                        row["company"],
-                        company_ids.get(row["company_key"]),
-                        row["skills"],
-                        row["state"],
-                        row["location"],
-                        row["platform"],
-                        row["days_ago"],
-                        row["url"],
-                        row["description"],
-                        row["raw_description"] or "",
-                        row["posted_at"],
-                        row["job_type"] if row["job_type"] in {"fulltime", "parttime", "contract", "internship"} else "fulltime",
-                        row["work_model"],
-                        row["experience_level"],
-                        row["years_experience"],
-                        row["h1b_sponsorship"],
-                        row["clearance_required"],
-                        row["us_citizen_required"],
-                        row["salary_min"],
-                        row["salary_max"],
-                        row["currency"],
-                    )
-                    for row in rows
-                ]
-                cur.executemany(UPSERT_SQL, payload)
+                try:
+                    cur.execute("SET SESSION max_execution_time=0")
+                except Exception:
+                    pass
+                for start in range(0, len(rows), 200):
+                    chunk = rows[start : start + 200]
+                    payload = [
+                        (
+                            row["public_id"],
+                            row["source_id"],
+                            row["title"],
+                            row["company"],
+                            company_ids.get(row["company_key"]),
+                            row["skills"],
+                            row["state"],
+                            row["location"],
+                            row["platform"],
+                            row["days_ago"],
+                            row["url"],
+                            row["description"],
+                            row["raw_description"] or "",
+                            row["posted_at"],
+                            row["job_type"] if row["job_type"] in {"fulltime", "parttime", "contract", "internship"} else "fulltime",
+                            row["work_model"],
+                            row["experience_level"],
+                            row["years_experience"],
+                            row["h1b_sponsorship"],
+                            row["clearance_required"],
+                            row["us_citizen_required"],
+                            row["salary_min"],
+                            row["salary_max"],
+                            row["currency"],
+                        )
+                        for row in chunk
+                    ]
+                    cur.executemany(UPSERT_SQL, payload)
+                try:
+                    cur.execute("SET SESSION max_execution_time=20000")
+                except Exception:
+                    pass
         return len(rows)
     except Exception:
         close_conn()
@@ -1601,6 +1612,103 @@ def load_jobs(description_chars: int = 800) -> list[dict]:
         log.exception("MySQL load_jobs failed")
         close_conn()
         return []
+
+
+_LISTING_VALUE_COLUMNS = (
+    "state",
+    "platform",
+    "work_model",
+    "job_type",
+    "experience_level",
+    "h1b_sponsorship",
+    "e_verified",
+    "clearance_required",
+    "us_citizen_required",
+)
+_VISIBLE_JOB_SQL = (
+    "platform <> %s "
+    "AND (source_id IS NULL OR source_id NOT LIKE %s) "
+    "AND url NOT LIKE %s AND url NOT LIKE %s"
+)
+_VISIBLE_JOB_PARAMS = ("Seed", "seed-%", "%://jobs.example.com/%", "%://example.com/%")
+_FILTER_CACHE: dict = {"at": 0.0, "values": None}
+_FILTER_TTL_SECONDS = 60.0
+
+
+def _empty_listing_filters() -> dict:
+    values = {name: [] for name in _LISTING_VALUE_COLUMNS}
+    values["years_min"] = None
+    values["years_max"] = None
+    return values
+
+
+def listing_filter_values() -> dict:
+    """Distinct values stored on visible jobs.
+
+    Blank and the sentinel ``unknown`` are left out. Years are the lowest and
+    highest ``years_experience`` on those jobs. Result is cached for a minute.
+    """
+    now = time.monotonic()
+    cached = _FILTER_CACHE.get("values")
+    if cached is not None and now - float(_FILTER_CACHE.get("at") or 0) < _FILTER_TTL_SECONDS:
+        return cached
+    values = _query_listing_filter_values()
+    _FILTER_CACHE["at"] = now
+    _FILTER_CACHE["values"] = values
+    return values
+
+
+def _query_listing_filter_values() -> dict:
+    found = _empty_listing_filters()
+    if not mysql_configured():
+        return found
+    selects = []
+    params: list = []
+    for column in _LISTING_VALUE_COLUMNS:
+        selects.append(
+            f"SELECT '{column}' AS kind, `{column}` AS value "
+            f"FROM {JOBS_TABLE} "
+            f"WHERE {_VISIBLE_JOB_SQL} "
+            f"AND `{column}` IS NOT NULL AND TRIM(`{column}`) <> '' "
+            f"GROUP BY `{column}`"
+        )
+        params.extend(_VISIBLE_JOB_PARAMS)
+    for kind, aggregate in (("years_min", "MIN"), ("years_max", "MAX")):
+        selects.append(
+            f"SELECT '{kind}' AS kind, CAST({aggregate}(years_experience) AS CHAR) AS value "
+            f"FROM {JOBS_TABLE} "
+            f"WHERE {_VISIBLE_JOB_SQL} AND years_experience IS NOT NULL"
+        )
+        params.extend(_VISIBLE_JOB_PARAMS)
+    try:
+        conn = get_conn()
+        if conn is None:
+            return found
+        with conn.cursor() as cur:
+            cur.execute(" UNION ALL ".join(selects), params)
+            rows = cur.fetchall() or []
+    except Exception:
+        close_conn()
+        log.exception("listing filter lookup failed")
+        return found
+    for row in rows:
+        kind = str(row.get("kind") or "")
+        raw = row.get("value")
+        if kind in {"years_min", "years_max"}:
+            if raw is None or str(raw).strip() == "":
+                continue
+            try:
+                found[kind] = int(raw)
+            except (TypeError, ValueError):
+                continue
+            continue
+        if kind not in found:
+            continue
+        text = str(raw or "").strip()
+        if not text or text.lower() == "unknown":
+            continue
+        found[kind].append(text)
+    return found
 
 
 def job_count() -> int:

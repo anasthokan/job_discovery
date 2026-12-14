@@ -22,13 +22,13 @@ from urllib.request import Request, urlopen
 log = logging.getLogger("jobscraper.feeds")
 
 DOVER_PAGE_SIZE = 300
-DOVER_MAX_PAGES = 5
 OPENTRAIN_FEED_URL = "https://app.opentrain.ai/feeds/jobs.json"
 OPENTRAIN_API_URL = "https://app.opentrain.ai/api/public/v1/jobs"
-OPENTRAIN_API_PAGES = 8
+OPENTRAIN_PAGE_SIZE = 100
 JOBDATAPOOL_JOBS_URL = "https://api.jobdatapool.com/v1/jobs"
 JOBDATAPOOL_SNAPSHOT_URL = "https://jobdatapool.com/datasets/latest.csv"
-JOBDATAPOOL_MAX_ROWS = 3000
+JOBDATAPOOL_PAGE_SIZE = 50
+PAGE_SAFETY = 5000
 JOBDATAPOOL_CACHE_SECONDS = 12 * 60 * 60
 TECHMAP_URL = "https://job-postings-rss-feed.p.rapidapi.com/api/rss/v1/jobs_full"
 TIMEOUT = 30
@@ -175,7 +175,7 @@ def opentrain_api_url(cursor: str = "") -> str:
         "country": "US",
         "view": "compact",
         "order": "newest",
-        "limit": "25",
+        "limit": str(OPENTRAIN_PAGE_SIZE),
     }
     if cursor:
         params["cursor"] = cursor
@@ -435,23 +435,38 @@ def _jobdatapool(keywords) -> list[dict]:
             return False
         seen.add(job["id"])
         found.append(job)
-        return len(found) >= JOBDATAPOOL_MAX_ROWS
+        return False
 
-    live = _read_json(f"{JOBDATAPOOL_JOBS_URL}?{urlencode({'limit': 50, 'country_code': 'US'})}")
-    if isinstance(live, list):
+    offset = 0
+    raw_seen = set()
+    for _ in range(PAGE_SAFETY):
+        live = _read_json(
+            f"{JOBDATAPOOL_JOBS_URL}?{urlencode({'limit': JOBDATAPOOL_PAGE_SIZE, 'offset': offset, 'country_code': 'US'})}"
+        )
+        if not isinstance(live, list):
+            if live is not None:
+                log.warning("JobDataPool /v1/jobs did not return a list")
+            break
+        fresh = 0
         for row in live:
-            if isinstance(row, dict) and add(row):
-                log.info("JobDataPool returned %s US jobs", len(found))
-                return found
-    elif live is not None:
-        log.warning("JobDataPool /v1/jobs did not return a list")
+            if not isinstance(row, dict):
+                continue
+            ident = str(row.get("id") or row.get("url") or "")
+            if ident and ident in raw_seen:
+                continue
+            if ident:
+                raw_seen.add(ident)
+            fresh += 1
+            add(row)
+        if not live or fresh == 0 or len(live) < JOBDATAPOOL_PAGE_SIZE:
+            break
+        offset += JOBDATAPOOL_PAGE_SIZE
 
     path = _snapshot_path()
     if path is not None:
         try:
             for row in _iter_snapshot(path):
-                if add(row):
-                    break
+                add(row)
         except OSError as exc:
             log.warning("JobDataPool snapshot could not be read: %s", exc)
     log.info("JobDataPool returned %s US jobs", len(found))
@@ -465,17 +480,15 @@ def _techmap_title(terms: list[str]) -> str:
         if not cleaned:
             continue
         parts.append(f'"{cleaned}"' if " " in cleaned else cleaned)
-        if len(parts) >= 6:
-            break
     return ",".join(parts)
 
 
 def _techmap_page_size() -> int:
-    raw = _env("TECHMAP_PAGE_SIZE") or "10"
+    raw = _env("TECHMAP_PAGE_SIZE") or "100"
     try:
         size = int(raw)
     except ValueError:
-        size = 10
+        size = 100
     return min(max(size, 1), 100)
 
 
@@ -561,33 +574,43 @@ def _techmap(terms: list[str], *, is_remote: bool) -> list[dict]:
     if not key:
         log.warning("Techmap skipped: set TECHMAP_RAPIDAPI_KEY")
         return []
-    params = {
-        "countryCode": "us",
-        "language": "en",
-        "page": "1",
-        "pageSize": str(_techmap_page_size()),
-        "rapidapi-key": key,
-    }
+    found = []
+    seen = set()
     title = _techmap_title(terms)
-    if title:
-        params["title"] = title
-    if is_remote:
-        params["workPlace"] = "remote"
-    url = f"{TECHMAP_URL}?{urlencode(params)}"
-    raw = _read_bytes(
-        url,
-        timeout=TIMEOUT,
-        headers={
-            "Accept": "application/rss+xml, application/xml, text/xml",
-            "X-RapidAPI-Key": key,
-            "X-RapidAPI-Host": "job-postings-rss-feed.p.rapidapi.com",
-        },
-    )
-    if not raw:
-        return []
-    jobs = jobs_from_techmap_xml(raw.decode("utf-8", errors="replace"))
-    log.info("Techmap returned %s US jobs", len(jobs))
-    return jobs
+    page_size = _techmap_page_size()
+    headers = {
+        "Accept": "application/rss+xml, application/xml, text/xml",
+        "X-RapidAPI-Key": key,
+        "X-RapidAPI-Host": "job-postings-rss-feed.p.rapidapi.com",
+    }
+    for page in range(1, PAGE_SAFETY + 1):
+        params = {
+            "countryCode": "us",
+            "language": "en",
+            "page": str(page),
+            "pageSize": str(page_size),
+            "rapidapi-key": key,
+        }
+        if title:
+            params["title"] = title
+        if is_remote:
+            params["workPlace"] = "remote"
+        raw = _read_bytes(f"{TECHMAP_URL}?{urlencode(params)}", timeout=TIMEOUT, headers=headers)
+        if not raw:
+            break
+        jobs = jobs_from_techmap_xml(raw.decode("utf-8", errors="replace"))
+        new_jobs = 0
+        for job in jobs:
+            ident = job.get("id") or job.get("url")
+            if not ident or ident in seen:
+                continue
+            seen.add(ident)
+            found.append(job)
+            new_jobs += 1
+        if not jobs or new_jobs == 0:
+            break
+    log.info("Techmap returned %s US jobs", len(found))
+    return found
 
 
 def scrape(selected: str, search_terms: list[str], *, is_remote: bool = False) -> list[dict]:

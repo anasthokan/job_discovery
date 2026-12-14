@@ -1,7 +1,36 @@
 import unittest
+from unittest.mock import patch
 
-from api import filter_jobs, job_board_filters
-from jobscraper.sources import CATALOG, list_job_boards, platform_filter_values
+from api import filter_jobs, filters, job_board_filters
+from jobscraper.sources import CATALOG, list_job_boards, platform_filter_values, saved_job_boards
+
+SAVED_FILTERS = {
+    "states": ["Texas", "remote", "California", "unknown", ""],
+    "platforms": ["Greenhouse", "LinkedIn", "Seed"],
+    "work_models": ["remote", "onsite", "unknown", "hybrid"],
+    "job_types": ["internship", "full-time"],
+    "experience_levels": ["Senior Level", "Intern/New Grad"],
+    "h1b_sponsorship": ["no", "yes", "unknown"],
+    "e_verified": ["false", "true", "unknown"],
+    "clearance_required": ["yes"],
+    "us_citizen_required": ["no"],
+    "years_min": 1,
+    "years_max": 8,
+}
+
+EMPTY_FILTERS = {
+    "states": [],
+    "platforms": [],
+    "work_models": [],
+    "job_types": [],
+    "experience_levels": [],
+    "h1b_sponsorship": [],
+    "e_verified": [],
+    "clearance_required": [],
+    "us_citizen_required": [],
+    "years_min": None,
+    "years_max": None,
+}
 
 
 class JobBoardCatalogTests(unittest.TestCase):
@@ -26,15 +55,23 @@ class JobBoardCatalogTests(unittest.TestCase):
         self.assertEqual(list_job_boards("ezyjobs platform")[0]["id"], "ezyjobs")
         self.assertEqual(list_job_boards("no-such-board"), [])
 
-    def test_endpoint_returns_the_full_list_and_a_search(self):
+    def test_saved_boards_keep_platforms_that_have_jobs(self):
+        rows = saved_job_boards(["Greenhouse", "Nope Board", "linkedin", "Seed"])
+        self.assertEqual([row["id"] for row in rows], ["linkedin", "greenhouse", "nope-board"])
+        self.assertEqual(rows[-1]["platform"], "Nope Board")
+        self.assertEqual(saved_job_boards(["Greenhouse", "Lever"], "lever")[0]["platform"], "Lever")
+
+    @patch("api.listing_filter_values", return_value={"platforms": ["Lever", "Greenhouse"]})
+    def test_endpoint_returns_saved_boards_and_a_search(self, _saved):
         full = job_board_filters(q="")
-        self.assertEqual(full["count"], len(CATALOG) + 1)
+        self.assertEqual(full["count"], 2)
         self.assertEqual(full["query"], "")
-        self.assertEqual(full["job_boards"][0]["name"], "ezyjobs Platform")
+        self.assertEqual([row["id"] for row in full["job_boards"]], ["greenhouse", "lever"])
         found = job_board_filters(q="lever")
         self.assertEqual(found["count"], 1)
         self.assertEqual(found["job_boards"][0]["platform"], "Lever")
         self.assertEqual(found["query"], "lever")
+        self.assertEqual(job_board_filters(q="indeed")["count"], 0)
 
     def test_platform_query_accepts_ids_and_several_boards(self):
         self.assertIsNone(platform_filter_values(""))
@@ -55,6 +92,72 @@ class JobBoardCatalogTests(unittest.TestCase):
         picked = filter_jobs(jobs, [], "All", "greenhouse,linkedin", 30)
         self.assertEqual([job["platform"] for job in picked], ["Greenhouse", "LinkedIn"])
         self.assertEqual(len(filter_jobs(jobs, [], "All", "All", 30)), 3)
+
+
+class DashboardFilterTests(unittest.TestCase):
+    @patch("api.listing_filter_values", return_value=SAVED_FILTERS)
+    def test_menus_use_values_saved_on_jobs(self, _saved):
+        payload = filters()
+        menus = {row["id"]: row for row in payload["filters"]}
+        self.assertEqual(
+            [row["id"] for row in payload["filters"]],
+            [
+                "location",
+                "job_boards",
+                "work_model",
+                "job_type",
+                "experience_level",
+                "h1b_sponsorship",
+                "e_verified",
+                "clearance_required",
+                "years",
+            ],
+        )
+        self.assertEqual(
+            [row["value"] for row in menus["location"]["options"]],
+            ["Remote", "California", "Texas"],
+        )
+        self.assertEqual(menus["location"]["all"]["value"], "All")
+        self.assertEqual(menus["location"]["country"]["label"], "United States")
+        self.assertEqual(
+            [row["label"] for row in menus["work_model"]["options"]],
+            ["Onsite", "Hybrid", "Remote anywhere in the US"],
+        )
+        self.assertEqual(
+            [row["label"] for row in menus["job_type"]["options"]],
+            ["Full-time", "Internship"],
+        )
+        self.assertEqual(
+            [row["value"] for row in menus["experience_level"]["options"]],
+            ["Intern/New Grad", "Senior Level"],
+        )
+        self.assertEqual(menus["h1b_sponsorship"]["options"][0]["label"], "Yes (offers H-1B)")
+        self.assertEqual([row["value"] for row in menus["clearance_required"]["options"]], ["yes"])
+        self.assertEqual(menus["e_verified"]["options"][0]["value"], "true")
+        self.assertEqual(menus["years"]["max"], 8)
+        self.assertEqual(menus["years"]["open_to_all"]["label"], "Open to all")
+        self.assertTrue(menus["years"]["open_to_all"]["omit"])
+        self.assertEqual(
+            [row["value"] for row in menus["job_boards"]["options"]],
+            ["linkedin", "greenhouse"],
+        )
+        self.assertEqual(payload["states"], ["All", "Remote", "California", "Texas"])
+        self.assertNotIn("Alabama", payload["states"])
+        self.assertEqual(payload["platforms"], ["All", "LinkedIn", "Greenhouse"])
+
+    @patch("api.listing_filter_values", return_value=EMPTY_FILTERS)
+    def test_empty_database_does_not_invent_options(self, _saved):
+        payload = filters()
+        menus = {row["id"]: row for row in payload["filters"]}
+        self.assertEqual(menus["location"]["options"], [])
+        self.assertEqual(menus["work_model"]["options"], [])
+        self.assertEqual(menus["job_type"]["options"], [])
+        self.assertEqual(menus["job_boards"]["options"], [])
+        self.assertEqual(menus["years"]["max"], 0)
+        self.assertEqual(payload["states"], ["All"])
+        self.assertEqual(payload["platforms"], ["All"])
+        self.assertEqual(payload["h1b_sponsorship"], [])
+        self.assertEqual(payload["e_verified"], [])
 
 
 if __name__ == "__main__":

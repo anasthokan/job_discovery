@@ -115,36 +115,37 @@ def relative_days(value: str) -> int:
     return amount * 365
 
 
+def linkedin_search_url(query: str, location: str, remote: bool, start: int = 0) -> str:
+    params = {
+        "keywords": query,
+        "location": location,
+        "start": str(max(int(start), 0)),
+    }
+    if remote:
+        params["f_WT"] = "2"
+    target = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?" + urlencode(params)
+    return jina_url(target)
+
+
 def linkedin_search_urls(query: str, location: str, remote: bool) -> list[str]:
-    urls = []
-    for start in (0, 10, 20):
-        params = {
-            "keywords": query,
-            "location": location,
-            "start": str(start),
-            "f_TPR": "r2592000",
-        }
-        if remote:
-            params["f_WT"] = "2"
-        target = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?" + urlencode(params)
-        urls.append(jina_url(target))
-    return urls
+    return [linkedin_search_url(query, location, remote, start) for start in (0, 10, 20)]
+
+
+def dice_search_url(query: str, location: str, page: int = 1) -> str:
+    params = {
+        "q": query,
+        "countryCode": "US",
+        "page": str(max(int(page), 1)),
+        "pageSize": "20",
+        "language": "en",
+    }
+    if location and location.lower() not in {"united states", "remote"}:
+        params["locationName"] = location
+    return "https://www.dice.com/jobs?" + urlencode(params)
 
 
 def dice_search_urls(query: str, location: str) -> list[str]:
-    urls = []
-    for page in (1, 2):
-        params = {
-            "q": query,
-            "countryCode": "US",
-            "page": str(page),
-            "pageSize": "20",
-            "language": "en",
-        }
-        if location and location.lower() not in {"united states", "remote"}:
-            params["locationName"] = location
-        urls.append("https://www.dice.com/jobs?" + urlencode(params))
-    return urls
+    return [dice_search_url(query, location, page) for page in (1, 2)]
 
 
 def yc_jobs_url() -> str:

@@ -345,3 +345,46 @@ JOIN_BOARDS = [
     {"slug": "akvelonus", "company": "Akvelon"},
     {"slug": "join", "company": "JOIN"},
 ]
+
+# Public Manatal career pages. The list route is
+# https://api.careers-page.com/open/v1/career-pages/{slug}/job-posts
+MANATAL_BOARDS = [
+    {"slug": "legacystaffingsol", "company": "Legacy Staffing"},
+    {"slug": "ttn", "company": "Thomas Talent Network"},
+    {"slug": "deploy", "company": "DEPLOY"},
+    {"slug": "nurta-hhc-staffing", "company": "Nurta HHC Staffing"},
+]
+
+# Public HireHive tenants. https://{slug}.hirehive.com/api/v2/jobs
+HIREHIVE_BOARDS = [
+    {"slug": "redo", "company": "Redo"},
+]
+
+# Public Jobvite XML feeds. company_id is the getCompanyId() value on the
+# careers site, not the URL slug. https://app.jobvite.com/CompanyJobs/Xml.aspx?c=
+JOBVITE_BOARDS = [
+    {"company_id": "qKr9VfwZ", "company": "Nutanix"},
+]
+
+# Public Paylocity boards. Jobs are embedded as window.pageData on the All page.
+# The job link is /Recruiting/Jobs/Details/{JobId}/{slug}.
+PAYLOCITY_BOARDS = [
+    {
+        "host": "2000recruiting.paylocity.com",
+        "guid": "e2bcef5a-b6e5-4c5a-8fdd-c4da179dd98c",
+        "slug": "Paylocity",
+        "company": "Paylocity",
+    },
+    {
+        "host": "recruiting.paylocity.com",
+        "guid": "71dd2780-25a5-421a-9c99-959c6be49e8c",
+        "slug": "Zhone-Technologies-Inc",
+        "company": "Zhone Technologies",
+    },
+]
+
+# Public Zoho Recruit career sites.
+# https://{host}/recruit/v2/public/Job_Openings?pagename={page}
+ZOHO_BOARDS = [
+    {"host": "careers.zohocorp.com", "page": "Careers", "company": "Zoho"},
+]

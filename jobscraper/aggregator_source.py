@@ -18,9 +18,11 @@ from urllib.request import Request, urlopen
 log = logging.getLogger("jobscraper.aggregators")
 
 KEYED_PLATFORMS = ("Adzuna", "Jooble", "Careerjet", "USAJobs")
-MAX_TERMS = 6
-PAGES = 2
-PAGE_SIZE = 20
+PAGE_SAFETY = 5000
+ADZUNA_PAGE_SIZE = 50
+JOOBLE_PAGE_SIZE = 50
+CAREERJET_PAGE_SIZE = 99
+USAJOBS_PAGE_SIZE = 500
 TIMEOUT = 25
 USER_AGENT = "JobDiscovery/1.0 (personal job search aggregator)"
 
@@ -123,7 +125,7 @@ def _read_json(url: str, *, data: bytes | None = None, headers: dict | None = No
 
 
 def _terms(search_terms: list[str]) -> list[str]:
-    return [term.strip() for term in search_terms if term and term.strip()][:MAX_TERMS]
+    return [term.strip() for term in search_terms if term and term.strip()]
 
 
 def _adzuna(terms: list[str], location: str, is_remote: bool) -> list[dict]:
@@ -136,14 +138,13 @@ def _adzuna(terms: list[str], location: str, is_remote: bool) -> list[dict]:
     where = location or "United States"
     for term in terms:
         what = f"{term} remote" if is_remote else term
-        for page in range(1, PAGES + 1):
+        for page in range(1, PAGE_SAFETY + 1):
             params = {
                 "app_id": app_id,
                 "app_key": app_key,
-                "results_per_page": PAGE_SIZE,
+                "results_per_page": ADZUNA_PAGE_SIZE,
                 "what": what,
                 "where": where,
-                "max_days_old": 30,
                 "content-type": "application/json",
             }
             url = f"https://api.adzuna.com/v1/api/jobs/us/search/{page}?{urlencode(params)}"
@@ -210,13 +211,13 @@ def _jooble(terms: list[str], location: str, is_remote: bool) -> list[dict]:
     endpoint = f"https://jooble.org/api/{key}"
     for term in terms:
         keywords = f"{term} remote" if is_remote else term
-        for page in range(1, PAGES + 1):
+        for page in range(1, PAGE_SAFETY + 1):
             body = json.dumps(
                 {
                     "keywords": keywords,
                     "location": where,
                     "page": page,
-                    "ResultOnPage": PAGE_SIZE,
+                    "ResultOnPage": JOOBLE_PAGE_SIZE,
                 }
             ).encode()
             payload = _read_json(
@@ -266,13 +267,13 @@ def _careerjet(terms: list[str], location: str, is_remote: bool) -> list[dict]:
         base = "https://public.api.careerjet.net/search"
     for term in terms:
         keywords = f"{term} remote" if is_remote else term
-        for page in range(1, PAGES + 1):
+        for page in range(1, PAGE_SAFETY + 1):
             params = {
                 "locale_code": "en_US",
                 "keywords": keywords,
                 "location": where,
                 "page": page,
-                "page_size": PAGE_SIZE,
+                "page_size": CAREERJET_PAGE_SIZE,
                 "user_ip": user_ip,
                 "user_agent": USER_AGENT,
                 "sort": "date",
@@ -315,12 +316,11 @@ def _usajobs(terms: list[str], location: str, is_remote: bool) -> list[dict]:
     }
     loc = "" if location in ("", "United States") else location
     for term in terms:
-        for page in range(1, PAGES + 1):
+        for page in range(1, PAGE_SAFETY + 1):
             params = {
                 "Keyword": term,
-                "ResultsPerPage": 25,
+                "ResultsPerPage": USAJOBS_PAGE_SIZE,
                 "Page": page,
-                "DatePosted": 30,
             }
             if loc:
                 params["LocationName"] = loc

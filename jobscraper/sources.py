@@ -71,6 +71,14 @@ CATALOG = (
     {"id": "rippling", "name": "Rippling", "platform": "Rippling"},
     {"id": "gem", "name": "Gem", "platform": "Gem"},
     {"id": "join", "name": "Join.com", "platform": "Join.com"},
+    {"id": "fourdayweek", "name": "4 Day Week", "platform": "4 Day Week"},
+    {"id": "startupjobs", "name": "Startup Jobs", "platform": "Startup Jobs"},
+    {"id": "dailyremote", "name": "DailyRemote", "platform": "DailyRemote"},
+    {"id": "manatal", "name": "Manatal", "platform": "Manatal"},
+    {"id": "hirehive", "name": "HireHive", "platform": "HireHive"},
+    {"id": "jobvite", "name": "Jobvite", "platform": "Jobvite"},
+    {"id": "paylocity", "name": "Paylocity", "platform": "Paylocity"},
+    {"id": "zoho", "name": "Zoho Recruit", "platform": "Zoho Recruit"},
 )
 
 BY_ID = {row["id"]: row for row in CATALOG}
@@ -106,12 +114,43 @@ def is_platform_active(platform: str) -> bool:
 
 
 def list_job_boards(query: str = "") -> list[dict]:
-    """Every board for the Job boards dropdown.
+    """Every board in the scrape catalog.
 
     ezyjobs Platform is first, then the boards the dashboard already shows,
-    then the rest of the scrape catalog. ``query`` matches id, name, or platform.
+    then the rest of the catalog. ``query`` matches id, name, or platform.
+    The Explore Jobs menu uses ``saved_job_boards`` so only platforms that
+    have a saved job are shown.
     """
-    boards = _job_board_rows()
+    return _filter_boards(_job_board_rows(), query)
+
+
+def saved_job_boards(platforms: list[str], query: str = "") -> list[dict]:
+    """Boards whose platform name is stored on at least one job."""
+    catalog = _job_board_rows()
+    by_platform = {row["platform"].lower(): row for row in catalog}
+    by_id = {row["id"]: row for row in catalog}
+    found: list[dict] = []
+    seen: set[str] = set()
+    for raw in platforms or []:
+        text = str(raw or "").strip()
+        if not text or text.lower() in {"unknown", "seed", "all"}:
+            continue
+        row = by_platform.get(text.lower()) or by_id.get(text.lower())
+        if row is None:
+            slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or text.lower()
+            row = {"id": slug, "name": text, "platform": text}
+        if row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        found.append(dict(row))
+    featured = {source_id: index for index, source_id in enumerate(FEATURED_BOARD_IDS)}
+    found.sort(
+        key=lambda row: (0, featured[row["id"]]) if row["id"] in featured else (1, row["name"].lower())
+    )
+    return _filter_boards(found, query)
+
+
+def _filter_boards(boards: list[dict], query: str) -> list[dict]:
     text = (query or "").strip().lower()
     if not text:
         return boards

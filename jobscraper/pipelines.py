@@ -1,5 +1,7 @@
 from scrapy.exceptions import DropItem
 
+FLUSH_EVERY = 500
+
 
 class DedupePipeline:
     def __init__(self):
@@ -18,10 +20,11 @@ class DedupePipeline:
 
 
 class MysqlPipeline:
-    """Upsert this crawl's jobs into MySQL after the spider finishes."""
+    """Upsert crawl jobs into MySQL in batches so a long run still saves."""
 
     def open_spider(self, spider):
         self.jobs = []
+        self.saved = 0
         try:
             from jobscraper.db import init_db, mysql_configured
 
@@ -35,19 +38,33 @@ class MysqlPipeline:
     def process_item(self, item, spider=None):
         if getattr(self, "enabled", False):
             self.jobs.append(dict(item))
+            if len(self.jobs) >= FLUSH_EVERY:
+                self._flush(spider)
         return item
 
     def close_spider(self, spider):
-        if not getattr(self, "enabled", False) or not self.jobs:
+        if not getattr(self, "enabled", False):
+            return
+        self._flush(spider)
+        if not self.saved:
             return
         try:
-            from jobscraper.db import upsert_jobs
-
-            saved = upsert_jobs(self.jobs)
             from jobscraper.db import enrich_jobs_everify, enrich_jobs_h1b
 
             enrich_jobs_everify(only_unknown=True)
             enrich_jobs_h1b()
-            spider.logger.info("Saved %s jobs to MySQL", saved)
+            spider.logger.info("Saved %s jobs to MySQL", self.saved)
+        except Exception:
+            spider.logger.exception("MySQL enrich failed")
+
+    def _flush(self, spider):
+        if not self.jobs:
+            return
+        batch = self.jobs
+        self.jobs = []
+        try:
+            from jobscraper.db import upsert_jobs
+
+            self.saved += upsert_jobs(batch)
         except Exception:
             spider.logger.exception("MySQL upsert failed")

@@ -43,9 +43,42 @@ US jobs only. Remote + named US states. Foreign listings are dropped.
 
 Scrape can take **several minutes** on a full run. Recommend without `refresh` is fast (cache only).
 
+## Dashboard filters
+
+The Explore Jobs bar reads this once. `filters` is in menu order. Each menu's `options` are the distinct values stored on saved jobs. A state, board, or choice with no listing is absent. Render `label` and send `value` on the query named by that menu. Multi-select menus are comma-separated. A radio sends one value. Leave a menu off the query when nothing is selected. `years.max` is the highest `years_experience` on a saved job (`0` when none are stored). "Open to all" omits `years`.
+
+```bash
+curl "{BASE_URL}/api/filters"
+```
+
+```js
+const res = await fetch(`${BASE_URL}/api/filters`);
+const data = await res.json();
+if (!res.ok) throw new Error(data.detail || "Filters failed");
+// data.filters is Location, Job boards, Work model, Job type,
+// Experience level, H-1B sponsorship, E-Verified, Clearance required, Years of experience
+const work = data.filters.find((menu) => menu.id === "work_model");
+// work.options[0] is { value: "onsite", label: "Onsite" }
+// checked boxes: work_model=onsite,remote
+```
+
+| Menu | `id` | Control | Jobs query | Selected value |
+| --- | --- | --- | --- | --- |
+| Location | `location` | location | `state`, `city` | State name, `Remote`, or `All` for "All locations within the US". City text goes in `city` |
+| Job boards | `job_boards` | multi | `platform` | `value` (id) or `platform`. `All` is "All job boards" |
+| Work model | `work_model` | multi | `work_model` | `onsite`, `hybrid`, `remote` |
+| Job type | `job_type` | multi | `job_type` | `fulltime`, `contract`, `parttime`, `internship` |
+| Experience level | `experience_level` | multi | `experience_level` | The label, for example `Senior Level` |
+| H-1B sponsorship | `h1b_sponsorship` | single | `h1b_sponsorship` | `yes` or `no` |
+| E-Verified | `e_verified` | single | `e_verified` | `true` or `false` |
+| Clearance required | `clearance_required` | single | `clearance_required` | `yes` or `no` |
+| Years of experience | `years` | range | `years` | Slider number from `0` through `years.max`. "Open to all" omits `years` |
+
+`GET /api/filters/job-boards?q=` is the search box inside Job boards. The same boards are `filters` → `job_boards.options`.
+
 ## Job boards filter
 
-The Job boards dropdown calls this. The list is every scrape source, plus **ezyjobs Platform**. The first six match the menu the dashboard already shows. The rest follow in catalog order. `q` is the "Search job boards..." box. An empty `q` returns every source.
+The Job boards dropdown calls this. The list is every platform stored on a saved job. Known platforms keep their id and display name. `q` searches that saved list. An empty `q` returns every board that has a job.
 
 ```bash
 curl "{BASE_URL}/api/filters/job-boards"
@@ -61,7 +94,7 @@ if (!res.ok) throw new Error(data.detail || "Job boards failed");
 // Pass data.job_boards[i].platform (or .id) as the jobs `platform` query
 ```
 
-`GET /api/filters` also includes `job_boards` (the full list) and `platforms` (`All` plus every board name).
+`GET /api/filters` also includes `job_boards` (platforms that have a saved job) and `platforms` (`All` plus those board names).
 
 A checked board is sent on the jobs call. Several checks are comma-separated. `All` (or omitting `platform`) is "All job boards".
 

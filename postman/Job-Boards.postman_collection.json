@@ -1,28 +1,70 @@
 {
   "info": {
-    "name": "Job Boards",
-    "description": "Job boards dropdown. Returns every source, including ezyjobs Platform.\n\nBase URL: http://127.0.0.1:9001\nProduction: http://74.208.184.175:517\nNo auth.\n\nGET /api/filters/job-boards\n\nEmpty q returns every source. q is the search box inside the dropdown.\nPass job_boards[].platform or job_boards[].id as the jobs platform query. Several boards are comma-separated.",
+    "name": "Explore Jobs Filters",
+    "description": "Dashboard filter bar. No auth. Production baseUrl is http://74.208.184.175:517.\n\nGET /api/filters returns every menu. Options are the distinct values stored on saved jobs, not a fixed list. GET /api/filters/job-boards?q= searches boards that have at least one saved job. Apply selections on GET /api/jobs.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
     {
       "key": "baseUrl",
-      "value": "http://127.0.0.1:9001"
+      "value": "http://74.208.184.175:517"
     },
     {
       "key": "q",
-      "value": "greenhouse"
+      "value": "green"
+    },
+    {
+      "key": "platform",
+      "value": "greenhouse,linkedin"
     }
   ],
   "item": [
     {
-      "name": "All job boards",
+      "name": "All filters",
       "request": {
         "method": "GET",
         "header": [],
-        "url": "{{baseUrl}}/api/filters/job-boards",
-        "description": "Every source for the Job boards filter. ezyjobs Platform is first."
+        "url": {
+          "raw": "{{baseUrl}}/api/filters",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "filters"
+          ]
+        },
+        "description": "Explore Jobs bar. Options are distinct values on saved jobs. Render data.filters in order. Show each option label. Send option value on the menu query."
       },
+      "response": [
+        {
+          "name": "Saved values",
+          "originalRequest": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/filters",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "filters"
+              ]
+            }
+          },
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            }
+          ],
+          "body": "{\n  \"states\": [\n    \"All\",\n    \"Remote\",\n    \"California\",\n    \"Texas\"\n  ],\n  \"platforms\": [\n    \"All\",\n    \"LinkedIn\",\n    \"Greenhouse\"\n  ],\n  \"job_boards\": [\n    {\n      \"id\": \"linkedin\",\n      \"name\": \"LinkedIn\",\n      \"platform\": \"LinkedIn\"\n    },\n    {\n      \"id\": \"greenhouse\",\n      \"name\": \"Greenhouse\",\n      \"platform\": \"Greenhouse\"\n    }\n  ],\n  \"days\": [\n    1,\n    3,\n    7,\n    30\n  ],\n  \"work_models\": [\n    \"onsite\",\n    \"hybrid\"\n  ],\n  \"job_types\": [\n    {\n      \"value\": \"fulltime\",\n      \"label\": \"Full-time\"\n    }\n  ],\n  \"experience_levels\": [\n    \"Senior Level\"\n  ],\n  \"h1b_sponsorship\": [\n    \"yes\"\n  ],\n  \"clearance_required\": [\n    \"no\"\n  ],\n  \"us_citizen_required\": [\n    \"no\"\n  ],\n  \"e_verified\": [\n    \"true\"\n  ],\n  \"years\": {\n    \"min\": 0,\n    \"max\": 8,\n    \"step\": 1,\n    \"default\": 0\n  },\n  \"filters\": [\n    {\n      \"id\": \"location\",\n      \"label\": \"Location\",\n      \"control\": \"location\",\n      \"country\": {\n        \"value\": \"US\",\n        \"label\": \"United States\"\n      },\n      \"all\": {\n        \"label\": \"All locations within the US\",\n        \"query\": \"state\",\n        \"value\": \"All\"\n      },\n      \"city\": {\n        \"query\": \"city\",\n        \"placeholder\": \"Enter a city or area\"\n      },\n      \"query\": \"state\",\n      \"options\": [\n        {\n          \"value\": \"Remote\",\n          \"label\": \"Remote\"\n        },\n        {\n          \"value\": \"California\",\n          \"label\": \"California\"\n        },\n        {\n          \"value\": \"Texas\",\n          \"label\": \"Texas\"\n        }\n      ]\n    }\n  ]\n}\n"
+        }
+      ],
       "event": [
         {
           "listen": "test",
@@ -33,19 +75,12 @@
               "    pm.response.to.have.status(200);",
               "});",
               "const data = pm.response.json();",
-              "pm.test('lists every source', function () {",
-              "    pm.expect(data.job_boards).to.be.an('array');",
-              "    pm.expect(data.count).to.eql(data.job_boards.length);",
-              "    pm.expect(data.count).to.be.above(6);",
-              "    pm.expect(data.job_boards[0].id).to.eql('ezyjobs');",
-              "    pm.expect(data.job_boards[0].name).to.eql('ezyjobs Platform');",
-              "    const ids = data.job_boards.map((row) => row.id);",
-              "    pm.expect(ids).to.include('linkedin');",
-              "    pm.expect(ids).to.include('greenhouse');",
-              "    pm.expect(ids).to.include('lever');",
-              "    data.job_boards.forEach((row) => {",
-              "        pm.expect(row).to.have.property('platform');",
-              "    });",
+              "pm.test('menus come from saved jobs', function () {",
+              "    const ids = data.filters.map((menu) => menu.id);",
+              "    pm.expect(ids).to.eql(['location','job_boards','work_model','job_type','experience_level','h1b_sponsorship','e_verified','clearance_required','years']);",
+              "    pm.expect(data.filters[0].options).to.be.an('array');",
+              "    pm.expect(data.states[0]).to.eql('All');",
+              "    pm.expect(data.years.max).to.be.a('number');",
               "});"
             ]
           }
@@ -53,30 +88,468 @@
       ]
     },
     {
-      "name": "Search job boards",
-      "request": {
-        "method": "GET",
-        "header": [],
-        "url": "{{baseUrl}}/api/filters/job-boards?q={{q}}",
-        "description": "Search box inside the Job boards menu."
-      },
-      "event": [
+      "name": "Dropdown",
+      "item": [
         {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test('status is 200', function () {",
-              "    pm.response.to.have.status(200);",
-              "});",
-              "const data = pm.response.json();",
-              "pm.test('search returns Greenhouse', function () {",
-              "    pm.expect(data.query).to.eql(pm.collectionVariables.get('q'));",
-              "    pm.expect(data.count).to.be.above(0);",
-              "    pm.expect(data.job_boards[0].platform).to.eql('Greenhouse');",
-              "});"
-            ]
-          }
+          "name": "All job boards",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/filters/job-boards",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "filters",
+                "job-boards"
+              ]
+            },
+            "description": "Job boards that have at least one saved job. Render job_boards[].name. Pass id or platform back on the jobs request."
+          },
+          "response": [
+            {
+              "name": "Saved boards",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/filters/job-boards",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "filters",
+                    "job-boards"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"job_boards\": [\n    {\n      \"id\": \"linkedin\",\n      \"name\": \"LinkedIn\",\n      \"platform\": \"LinkedIn\"\n    },\n    {\n      \"id\": \"greenhouse\",\n      \"name\": \"Greenhouse\",\n      \"platform\": \"Greenhouse\"\n    }\n  ],\n  \"count\": 2,\n  \"query\": \"\"\n}\n"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('dropdown lists saved boards', function () {",
+                  "    pm.expect(data.job_boards).to.be.an('array');",
+                  "    pm.expect(data.count).to.eql(data.job_boards.length);",
+                  "    if (data.job_boards.length) {",
+                  "        pm.expect(data.job_boards[0]).to.include.keys('id', 'name', 'platform');",
+                  "    }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Search job boards",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/filters/job-boards?q={{q}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "filters",
+                "job-boards"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "{{q}}",
+                  "description": "Search text. Example: green"
+                }
+              ]
+            },
+            "description": "The search box inside the menu. q matches id, name, or platform. Empty q returns every source."
+          },
+          "response": [
+            {
+              "name": "Greenhouse",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/filters/job-boards?q=green",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "filters",
+                    "job-boards"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "green"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"job_boards\": [\n    {\n      \"id\": \"greenhouse\",\n      \"name\": \"Greenhouse\",\n      \"platform\": \"Greenhouse\"\n    }\n  ],\n  \"count\": 1,\n  \"query\": \"green\"\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('search stays inside saved boards', function () {",
+                  "    pm.expect(data.query).to.eql(pm.collectionVariables.get('q'));",
+                  "    pm.expect(data.count).to.eql(data.job_boards.length);",
+                  "    const q = String(pm.collectionVariables.get('q') || '').toLowerCase();",
+                  "    data.job_boards.forEach(function (board) {",
+                  "        const hay = (board.id + ' ' + board.name + ' ' + board.platform).toLowerCase();",
+                  "        pm.expect(hay).to.include(q);",
+                  "    });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Apply the filter",
+      "item": [
+        {
+          "name": "One board",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/jobs?platform=Greenhouse&state=All&days=30&limit=20&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "jobs"
+              ],
+              "query": [
+                {
+                  "key": "platform",
+                  "value": "Greenhouse",
+                  "description": "One board id or platform name"
+                },
+                {
+                  "key": "state",
+                  "value": "All"
+                },
+                {
+                  "key": "days",
+                  "value": "30"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "One checked board. platform can be the id (greenhouse) or the label value (Greenhouse)."
+          },
+          "response": [
+            {
+              "name": "Greenhouse page",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/jobs?platform=Greenhouse&state=All&days=30&limit=20&page=1",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "jobs"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"jobs\": [\n    {\n      \"id\": \"greenhouse-reddit-8282760\",\n      \"job_id\": 12345,\n      \"title\": \"Analytics Engineer\",\n      \"company\": \"Reddit\",\n      \"platform\": \"Greenhouse\",\n      \"location\": \"Remote - United States\",\n      \"state\": \"United States\",\n      \"url\": \"https://job-boards.greenhouse.io/reddit/jobs/8282760\",\n      \"daysAgo\": \"11 hours ago\",\n      \"work_model\": \"remote\",\n      \"job_type\": \"fulltime\"\n    }\n  ],\n  \"count\": 1,\n  \"total\": 120,\n  \"pagination\": {\n    \"page\": 1,\n    \"page_size\": 20,\n    \"total\": 120,\n    \"total_pages\": 6,\n    \"has_next\": true,\n    \"has_previous\": false\n  },\n  \"source\": \"mysql\"\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('jobs page', function () {",
+                  "    pm.expect(data.jobs).to.be.an('array');",
+                  "    pm.expect(data.pagination.page).to.eql(1);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Several boards",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/jobs?platform={{platform}}&state=All&days=30&limit=20&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "jobs"
+              ],
+              "query": [
+                {
+                  "key": "platform",
+                  "value": "{{platform}}",
+                  "description": "Comma-separated ids, for example greenhouse,linkedin"
+                },
+                {
+                  "key": "state",
+                  "value": "All"
+                },
+                {
+                  "key": "days",
+                  "value": "30"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Several checked boards. Comma-separated ids. A job is kept when its platform is any of these."
+          },
+          "response": [
+            {
+              "name": "Greenhouse and LinkedIn",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/jobs?platform=greenhouse,linkedin&state=All&days=30&limit=20&page=1",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "jobs"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"jobs\": [\n    {\n      \"id\": \"example-linkedin-1\",\n      \"title\": \"Accountant\",\n      \"company\": \"Example Co\",\n      \"platform\": \"LinkedIn\",\n      \"location\": \"United States\",\n      \"state\": \"United States\"\n    }\n  ],\n  \"count\": 1,\n  \"total\": 5670,\n  \"pagination\": {\n    \"page\": 1,\n    \"page_size\": 20,\n    \"total\": 5670,\n    \"total_pages\": 284,\n    \"has_next\": true,\n    \"has_previous\": false\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('jobs page', function () {",
+                  "    pm.expect(data.jobs).to.be.an('array');",
+                  "    pm.expect(data.pagination.page).to.eql(1);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "All job boards checked",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/jobs?platform=All&state=All&days=30&limit=20&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "jobs"
+              ],
+              "query": [
+                {
+                  "key": "platform",
+                  "value": "All",
+                  "description": "Every source"
+                },
+                {
+                  "key": "state",
+                  "value": "All"
+                },
+                {
+                  "key": "days",
+                  "value": "30"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "The All job boards checkbox. platform=All, or leave platform off."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('jobs page', function () {",
+                  "    pm.expect(data.jobs).to.be.an('array');",
+                  "    pm.expect(data.pagination.page).to.eql(1);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Search box plus boards",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/jobs/search?q=designer&platform={{platform}}&state=All&days=30&limit=20&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "jobs",
+                "search"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "designer",
+                  "description": "Search box. Every word must be in the job title."
+                },
+                {
+                  "key": "platform",
+                  "value": "{{platform}}"
+                },
+                {
+                  "key": "state",
+                  "value": "All"
+                },
+                {
+                  "key": "days",
+                  "value": "30"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Dashboard search. q is the search box. platform is the Job boards selection, same values as /api/jobs."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const data = pm.response.json();",
+                  "pm.test('jobs page', function () {",
+                  "    pm.expect(data.jobs).to.be.an('array');",
+                  "    pm.expect(data.pagination.page).to.eql(1);",
+                  "});"
+                ]
+              }
+            }
+          ]
         }
       ]
     }
