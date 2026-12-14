@@ -1646,69 +1646,74 @@ def listing_filter_values() -> dict:
     """Distinct values stored on visible jobs.
 
     Blank and the sentinel ``unknown`` are left out. Years are the lowest and
-    highest ``years_experience`` on those jobs. Result is cached for a minute.
+    highest ``years_experience`` on those jobs. A successful lookup is cached
+    for a minute. A database error is not cached.
     """
     now = time.monotonic()
     cached = _FILTER_CACHE.get("values")
     if cached is not None and now - float(_FILTER_CACHE.get("at") or 0) < _FILTER_TTL_SECONDS:
         return cached
     values = _query_listing_filter_values()
+    if values is None:
+        return _empty_listing_filters()
     _FILTER_CACHE["at"] = now
     _FILTER_CACHE["values"] = values
     return values
 
 
-def _query_listing_filter_values() -> dict:
+def _collect_listing_filters(rows: list[dict]) -> dict:
+    """Fold job rows into distinct filter values. One row can fill every menu."""
     found = _empty_listing_filters()
+    seen = {name: set() for name in _LISTING_VALUE_COLUMNS}
+    years: list[int] = []
+    for row in rows or []:
+        for column in _LISTING_VALUE_COLUMNS:
+            text = str(row.get(column) or "").strip()
+            key = text.lower()
+            if not key or key == "unknown" or key in seen[column]:
+                continue
+            seen[column].add(key)
+            found[column].append(text)
+        raw_years = row.get("years_experience")
+        if raw_years is None or str(raw_years).strip() == "":
+            continue
+        try:
+            years.append(int(raw_years))
+        except (TypeError, ValueError):
+            continue
+    if years:
+        found["years_min"] = min(years)
+        found["years_max"] = max(years)
+    return found
+
+
+def _query_listing_filter_values() -> dict | None:
+    """Read filter columns in one pass.
+
+    A UNION of per-column GROUP BY scans walked the jobs table eleven times
+    and ran into the 20s session limit, so state, platform, work model, job
+    type, and experience never came back. Description text stays out of this
+    SELECT.
+    """
     if not mysql_configured():
-        return found
-    selects = []
-    params: list = []
-    for column in _LISTING_VALUE_COLUMNS:
-        selects.append(
-            f"SELECT '{column}' AS kind, `{column}` AS value "
-            f"FROM {JOBS_TABLE} "
-            f"WHERE {_VISIBLE_JOB_SQL} "
-            f"AND `{column}` IS NOT NULL AND TRIM(`{column}`) <> '' "
-            f"GROUP BY `{column}`"
-        )
-        params.extend(_VISIBLE_JOB_PARAMS)
-    for kind, aggregate in (("years_min", "MIN"), ("years_max", "MAX")):
-        selects.append(
-            f"SELECT '{kind}' AS kind, CAST({aggregate}(years_experience) AS CHAR) AS value "
-            f"FROM {JOBS_TABLE} "
-            f"WHERE {_VISIBLE_JOB_SQL} AND years_experience IS NOT NULL"
-        )
-        params.extend(_VISIBLE_JOB_PARAMS)
+        return _empty_listing_filters()
+    columns = ", ".join(_LISTING_VALUE_COLUMNS)
     try:
         conn = get_conn()
         if conn is None:
-            return found
+            return _empty_listing_filters()
         with conn.cursor() as cur:
-            cur.execute(" UNION ALL ".join(selects), params)
+            cur.execute(
+                f"SELECT {columns}, years_experience FROM {JOBS_TABLE} "
+                f"WHERE {_VISIBLE_JOB_SQL}",
+                _VISIBLE_JOB_PARAMS,
+            )
             rows = cur.fetchall() or []
     except Exception:
         close_conn()
         log.exception("listing filter lookup failed")
-        return found
-    for row in rows:
-        kind = str(row.get("kind") or "")
-        raw = row.get("value")
-        if kind in {"years_min", "years_max"}:
-            if raw is None or str(raw).strip() == "":
-                continue
-            try:
-                found[kind] = int(raw)
-            except (TypeError, ValueError):
-                continue
-            continue
-        if kind not in found:
-            continue
-        text = str(raw or "").strip()
-        if not text or text.lower() == "unknown":
-            continue
-        found[kind].append(text)
-    return found
+        return None
+    return _collect_listing_filters(rows)
 
 
 def job_count() -> int:

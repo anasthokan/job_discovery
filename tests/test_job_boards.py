@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from api import filter_jobs, filters, job_board_filters
+from jobscraper.db import _collect_listing_filters
 from jobscraper.sources import CATALOG, list_job_boards, platform_filter_values, saved_job_boards
 
 SAVED_FILTERS = {
@@ -31,6 +32,46 @@ EMPTY_FILTERS = {
     "years_min": None,
     "years_max": None,
 }
+
+
+class ListingFilterCollectTests(unittest.TestCase):
+    def test_one_pass_keeps_every_saved_column(self):
+        found = _collect_listing_filters(
+            [
+                {
+                    "state": "South Dakota",
+                    "platform": "JobDataPool",
+                    "work_model": "onsite",
+                    "job_type": "fulltime",
+                    "experience_level": "Senior Level",
+                    "h1b_sponsorship": "yes",
+                    "e_verified": "true",
+                    "clearance_required": "no",
+                    "us_citizen_required": "no",
+                    "years_experience": 25,
+                },
+                {
+                    "state": "unknown",
+                    "platform": "",
+                    "work_model": "remote",
+                    "job_type": "fulltime",
+                    "experience_level": "unknown",
+                    "h1b_sponsorship": "no",
+                    "e_verified": "false",
+                    "clearance_required": "yes",
+                    "us_citizen_required": "yes",
+                    "years_experience": 3,
+                },
+            ]
+        )
+        self.assertEqual(found["state"], ["South Dakota"])
+        self.assertEqual(found["platform"], ["JobDataPool"])
+        self.assertEqual(found["work_model"], ["onsite", "remote"])
+        self.assertEqual(found["job_type"], ["fulltime"])
+        self.assertEqual(found["experience_level"], ["Senior Level"])
+        self.assertEqual(found["h1b_sponsorship"], ["yes", "no"])
+        self.assertEqual(found["years_min"], 3)
+        self.assertEqual(found["years_max"], 25)
 
 
 class JobBoardCatalogTests(unittest.TestCase):
