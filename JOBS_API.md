@@ -28,6 +28,7 @@ US jobs only. Remote + named US states. Foreign listings are dropped.
 | --- | --- | --- |
 | GET | `/api/health` | Liveness (`jobs_list` and `jobs_recommend`) |
 | GET | `/api/filters` | States, boards, and day options for dropdowns |
+| GET | `/api/filters/job-boards` | Every source for the Job boards dropdown |
 | GET | `/api/jobs` | Cached listings, filterable |
 | GET | `/api/jobs/search` | Search listings by title and description |
 | POST | `/api/jobs/search` | Same search, for a long description |
@@ -42,6 +43,33 @@ US jobs only. Remote + named US states. Foreign listings are dropped.
 
 Scrape can take **several minutes** on a full run. Recommend without `refresh` is fast (cache only).
 
+## Job boards filter
+
+The Job boards dropdown calls this. The list is every scrape source, plus **ezyjobs Platform**. The first six match the menu the dashboard already shows. The rest follow in catalog order. `q` is the "Search job boards..." box. An empty `q` returns every source.
+
+```bash
+curl "{BASE_URL}/api/filters/job-boards"
+curl "{BASE_URL}/api/filters/job-boards?q=green"
+```
+
+```js
+const res = await fetch(`${BASE_URL}/api/filters/job-boards`);
+const data = await res.json();
+if (!res.ok) throw new Error(data.detail || "Job boards failed");
+// data.job_boards[0] is { id: "ezyjobs", name: "ezyjobs Platform", platform: "ezyjobs Platform" }
+// data.count is the number of sources
+// Pass data.job_boards[i].platform (or .id) as the jobs `platform` query
+```
+
+`GET /api/filters` also includes `job_boards` (the full list) and `platforms` (`All` plus every board name).
+
+A checked board is sent on the jobs call. Several checks are comma-separated. `All` (or omitting `platform`) is "All job boards".
+
+```bash
+curl "{BASE_URL}/api/jobs?platform=Greenhouse&state=All&days=30&limit=20&page=1"
+curl "{BASE_URL}/api/jobs?platform=greenhouse,linkedin&state=All&days=30&limit=20&page=1"
+```
+
 ## List cached jobs
 
 ```bash
@@ -54,7 +82,7 @@ JavaScript:
 const params = new URLSearchParams({
   keywords: "python,fastapi",
   state: "All",          // All | Remote | California | ...
-  platform: "All",       // All | LinkedIn | Remotive | ...
+  platform: "All",       // All | Greenhouse | greenhouse,linkedin | ...
   days: "30",
   city: "",
   limit: "20",
@@ -72,7 +100,7 @@ Query flags:
 | --- | --- | --- |
 | `keywords` | `""` | Comma-separated. **All** tokens must appear in title, company, location, or skills |
 | `state` | `All` | `All`, `Remote`, or a US state name |
-| `platform` | `All` | Exact board name from `/api/filters` |
+| `platform` | `All` | `All`, one board, or a comma-separated list. Use `id` or `platform` from `/api/filters/job-boards` (`greenhouse` and `Greenhouse` are the same) |
 | `days` | `30` | `1`, `3`, `7`, or `30` |
 | `city` | `""` | Optional city substring |
 | `work_model` | `""` | Comma-separated: `remote`, `hybrid`, `onsite` |

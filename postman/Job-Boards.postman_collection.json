@@ -1,0 +1,84 @@
+{
+  "info": {
+    "name": "Job Boards",
+    "description": "Job boards dropdown. Returns every source, including ezyjobs Platform.\n\nBase URL: http://127.0.0.1:9001\nProduction: http://74.208.184.175:517\nNo auth.\n\nGET /api/filters/job-boards\n\nEmpty q returns every source. q is the search box inside the dropdown.\nPass job_boards[].platform or job_boards[].id as the jobs platform query. Several boards are comma-separated.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:9001"
+    },
+    {
+      "key": "q",
+      "value": "greenhouse"
+    }
+  ],
+  "item": [
+    {
+      "name": "All job boards",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/filters/job-boards",
+        "description": "Every source for the Job boards filter. ezyjobs Platform is first."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status is 200', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "const data = pm.response.json();",
+              "pm.test('lists every source', function () {",
+              "    pm.expect(data.job_boards).to.be.an('array');",
+              "    pm.expect(data.count).to.eql(data.job_boards.length);",
+              "    pm.expect(data.count).to.be.above(6);",
+              "    pm.expect(data.job_boards[0].id).to.eql('ezyjobs');",
+              "    pm.expect(data.job_boards[0].name).to.eql('ezyjobs Platform');",
+              "    const ids = data.job_boards.map((row) => row.id);",
+              "    pm.expect(ids).to.include('linkedin');",
+              "    pm.expect(ids).to.include('greenhouse');",
+              "    pm.expect(ids).to.include('lever');",
+              "    data.job_boards.forEach((row) => {",
+              "        pm.expect(row).to.have.property('platform');",
+              "    });",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Search job boards",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/filters/job-boards?q={{q}}",
+        "description": "Search box inside the Job boards menu."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status is 200', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "const data = pm.response.json();",
+              "pm.test('search returns Greenhouse', function () {",
+              "    pm.expect(data.query).to.eql(pm.collectionVariables.get('q'));",
+              "    pm.expect(data.count).to.be.above(0);",
+              "    pm.expect(data.job_boards[0].platform).to.eql('Greenhouse');",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

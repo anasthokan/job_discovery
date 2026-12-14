@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
+from jobscraper.sources import platform_filter_values
+
 _ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(_ROOT / ".env")
 
@@ -1521,9 +1523,10 @@ def load_jobs_by_title(tokens: list[str], *, platform: str = "All", days: int | 
     for needle in needles:
         where.append(f"{title_expr} LIKE %s")
         params.append(f"%{needle}%")
-    if platform and platform != "All":
-        where.append("platform = %s")
-        params.append(platform)
+    selected = platform_filter_values(platform)
+    if selected:
+        where.append(f"platform IN ({', '.join(['%s'] * len(selected))})")
+        params.extend(selected)
     if days is not None:
         where.append(
             "(posted_at IS NULL OR TIMESTAMPDIFF(DAY, posted_at, UTC_TIMESTAMP()) <= %s)"

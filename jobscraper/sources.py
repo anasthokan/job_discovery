@@ -76,6 +76,22 @@ CATALOG = (
 BY_ID = {row["id"]: row for row in CATALOG}
 PLATFORM_TO_ID = {row["platform"]: row["id"] for row in CATALOG}
 
+# Native listings on ezyjobs, ahead of the scraped boards. The dashboard Job
+# boards menu shows this first, then the boards below, then every other source.
+EZYJOBS_BOARD = {
+    "id": "ezyjobs",
+    "name": "ezyjobs Platform",
+    "platform": "ezyjobs Platform",
+}
+FEATURED_BOARD_IDS = (
+    "ezyjobs",
+    "linkedin",
+    "indeed",
+    "glassdoor",
+    "ziprecruiter",
+    "greenhouse",
+)
+
 _LOCK = threading.Lock()
 _CACHE: dict[str, str] = {}
 _LOADED_AT = 0.0
@@ -87,6 +103,83 @@ def is_platform_active(platform: str) -> bool:
     if not source_id:
         return True
     return _status(source_id) == "active"
+
+
+def list_job_boards(query: str = "") -> list[dict]:
+    """Every board for the Job boards dropdown.
+
+    ezyjobs Platform is first, then the boards the dashboard already shows,
+    then the rest of the scrape catalog. ``query`` matches id, name, or platform.
+    """
+    boards = _job_board_rows()
+    text = (query or "").strip().lower()
+    if not text:
+        return boards
+    compact = re.sub(r"[^a-z0-9]+", "", text)
+    matched = []
+    for row in boards:
+        names = (row["id"], row["name"].lower(), row["platform"].lower())
+        if any(text in name for name in names):
+            matched.append(row)
+            continue
+        if compact and any(compact in re.sub(r"[^a-z0-9]+", "", name) for name in names):
+            matched.append(row)
+    return matched
+
+
+def platform_filter_values(value: str) -> list[str] | None:
+    """Platform names a jobs query should keep.
+
+    None means every board (``All`` or blank). A comma-separated value matches
+    any of those boards. Ids and display names both work, so ``greenhouse`` and
+    ``Greenhouse`` select the same board.
+    """
+    text = (value or "").strip()
+    if not text or text.lower() == "all":
+        return None
+    chosen: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[,|]", text):
+        piece = part.strip()
+        if not piece or piece.lower() == "all":
+            continue
+        name = _platform_name(piece)
+        if name not in seen:
+            seen.add(name)
+            chosen.append(name)
+    return chosen or None
+
+
+def _platform_name(piece: str) -> str:
+    lowered = piece.strip().lower()
+    if lowered in {"ezyjobs", "ezyjobs platform"}:
+        return EZYJOBS_BOARD["platform"]
+    spec = resolve_source(piece)
+    if spec:
+        return spec["platform"]
+    return piece.strip()
+
+
+def _job_board_rows() -> list[dict]:
+    by_id = {
+        EZYJOBS_BOARD["id"]: dict(EZYJOBS_BOARD),
+        **{
+            row["id"]: {"id": row["id"], "name": row["name"], "platform": row["platform"]}
+            for row in CATALOG
+        },
+    }
+    ordered = []
+    seen: set[str] = set()
+    for source_id in FEATURED_BOARD_IDS:
+        row = by_id.get(source_id)
+        if row is None:
+            continue
+        ordered.append(row)
+        seen.add(source_id)
+    for row in CATALOG:
+        if row["id"] not in seen:
+            ordered.append(by_id[row["id"]])
+    return ordered
 
 
 def list_sources() -> list[dict]:

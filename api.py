@@ -64,7 +64,7 @@ from jobscraper.recommend import (
 )
 from jobscraper.search import search_jobs, tokens as search_tokens
 from jobscraper.resume_parser import ResumeParseError, parse_resume_bytes, parse_resume_text
-from jobscraper.sources import list_sources, set_source_status
+from jobscraper.sources import list_job_boards, list_sources, platform_filter_values, set_source_status
 from jobscraper.db import (
     close_conn as close_mysql,
     enrich_jobs_everify,
@@ -774,6 +774,8 @@ def filter_jobs(
     usa_only: bool = True,
 ) -> list[dict]:
     filtered = []
+    allowed = platform_filter_values(platform)
+    allowed_names = set(allowed) if allowed is not None else None
     for job in jobs:
         if usa_only and not is_usa_job(
             job.get("state") or "",
@@ -781,7 +783,7 @@ def filter_jobs(
             allow_bare_remote=(job.get("platform") or "") in US_SCOPED_PLATFORMS,
         ):
             continue
-        if platform != "All" and job.get("platform") != platform:
+        if allowed_names is not None and (job.get("platform") or "") not in allowed_names:
             continue
         if int(job.get("daysAgo") or 0) > days:
             continue
@@ -1208,53 +1210,11 @@ def dashboard_page():
 
 @app.get("/api/filters")
 def filters():
+    boards = list_job_boards()
     return {
         "states": ["All", "Remote", *DROPDOWN_STATES],
-        "platforms": [
-            "All",
-            "RemoteOK",
-            "Remotive",
-            "Jobicy",
-            "The Muse",
-            "Arbeitnow",
-            "Himalayas",
-            "We Work Remotely",
-            "Remote.co",
-            "Working Nomads",
-            "Greenhouse",
-            "Lever",
-            "Ashby",
-            "SmartRecruiters",
-            "Workable",
-            "Workday",
-            "BambooHR",
-            "Recruitee",
-            "Breezy HR",
-            "Personio",
-            "Pinpoint",
-            "Teamtailor",
-            "LinkedIn",
-            "Indeed",
-            "Glassdoor",
-            "ZipRecruiter",
-            "Google Jobs",
-            "Adzuna",
-            "Jooble",
-            "Careerjet",
-            "Dice",
-            "Y Combinator",
-            "Hacker News",
-            "USAJobs",
-            "Dover",
-            "JobDataPool",
-            "OpenTrain",
-            "Techmap",
-            "JazzHR",
-            "Homerun",
-            "Rippling",
-            "Gem",
-            "Join.com",
-        ],
+        "platforms": ["All", *[row["platform"] for row in boards]],
+        "job_boards": boards,
         "days": [1, 3, 7, 30],
         "work_models": list(WORK_MODELS),
         "job_types": [
@@ -1268,6 +1228,15 @@ def filters():
         "clearance_required": ["yes", "no"],
         "us_citizen_required": ["yes", "no"],
     }
+
+
+@app.get("/api/filters/job-boards")
+def job_board_filters(
+    q: str = Query("", description="Search job boards by name. Empty returns every source."),
+):
+    """Job boards dropdown. Every scrape source, plus ezyjobs Platform."""
+    rows = list_job_boards(q)
+    return {"job_boards": rows, "count": len(rows), "query": q.strip()}
 
 
 async def _passed_source_status(request: Request, source: str, status: str) -> tuple[str, str]:
@@ -1362,7 +1331,10 @@ async def update_job_source_by_id(
 def get_jobs(
     keywords: str = Query("", description="Comma-separated title/company/skill keywords"),
     state: str = Query("All"),
-    platform: str = Query("All"),
+    platform: str = Query(
+        "All",
+        description="All, one board, or comma-separated ids/names from /api/filters/job-boards",
+    ),
     days: int = Query(30),
     city: str = Query(""),
     e_verified: str = Query("", description="true, false, unknown, or empty for all"),
