@@ -476,6 +476,36 @@ def smartrecruiters_description(payload: dict) -> str:
     return posting_paragraph(" ".join(parts))
 
 
+def rippling_description_from_html(page: str) -> str:
+    """Role and company text from a Rippling job page."""
+    match = re.search(
+        r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>',
+        page or "",
+        flags=re.S,
+    )
+    if not match:
+        return ""
+    try:
+        payload = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return ""
+    props = payload.get("props") if isinstance(payload, dict) else None
+    page_props = props.get("pageProps") if isinstance(props, dict) else None
+    api = page_props.get("apiData") if isinstance(page_props, dict) else None
+    job = api.get("jobPost") if isinstance(api, dict) else None
+    desc = job.get("description") if isinstance(job, dict) else None
+    parts = []
+    if isinstance(desc, dict):
+        for key in ("role", "company"):
+            value = desc.get(key)
+            if isinstance(value, str) and value.strip():
+                parts.append(value)
+    elif isinstance(desc, str) and desc.strip():
+        parts.append(desc)
+    text = re.sub(r"<[^>]+>", " ", " ".join(parts))
+    return posting_paragraph(text)
+
+
 def fetch_posting_paragraph(platform: str, url: str) -> str:
     """Load the source posting and return its paragraph, never a made-up line."""
     import urllib.request
@@ -516,6 +546,8 @@ def fetch_posting_paragraph(platform: str, url: str) -> str:
         except json.JSONDecodeError:
             return ""
         return smartrecruiters_description(payload)
+    if name == "Rippling":
+        return rippling_description_from_html(page)
     return ""
 
 

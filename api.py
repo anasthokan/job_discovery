@@ -89,6 +89,7 @@ from jobscraper.db import (
     replace_everify_employers,
     start_h1b_sponsor_load,
     start_scrape_run,
+    start_dice_description_backfill,
     start_startup_maintenance,
     upsert_jobs,
 )
@@ -783,6 +784,38 @@ def _usajobs_list_payload(
     }
 
 
+def _listing_key(job: dict) -> tuple[str, str, str]:
+    def folded(value: str) -> str:
+        return " ".join(str(value or "").split()).casefold()
+
+    return (folded(job.get("title") or ""), folded(job.get("company") or ""), folded(job.get("location") or ""))
+
+
+def _dedupe_same_posting(jobs: list[dict]) -> list[dict]:
+    """Drop a later copy of the same title, company, and location.
+
+    Boards republish one posting under a new id. The first row is the one
+    seen most recently. A later copy replaces it only when that copy has
+    more description text.
+    """
+    kept: list[dict] = []
+    index: dict[tuple[str, str, str], int] = {}
+    for job in jobs:
+        key = _listing_key(job)
+        if not key[0] or not key[1]:
+            kept.append(job)
+            continue
+        slot = index.get(key)
+        if slot is None:
+            index[key] = len(kept)
+            kept.append(job)
+            continue
+        current = kept[slot]
+        if len(str(job.get("description") or "")) > len(str(current.get("description") or "")):
+            current["description"] = job.get("description") or ""
+    return kept
+
+
 def filter_jobs(
     jobs: list[dict],
     keywords: list[str],
@@ -821,6 +854,7 @@ def filter_jobs(
         if keywords and not all(keyword in blob for keyword in keywords):
             continue
         filtered.append(job)
+    filtered = _dedupe_same_posting(filtered)
     filtered.sort(key=lambda row: (row.get("daysAgo") or 0, row.get("title") or ""))
     return filtered
 
@@ -1052,6 +1086,7 @@ def run_spider(keywords: str, location: str, platform: str, city: str = "") -> N
     try:
         saved = upsert_jobs(this_run)
         enrich_jobs_everify()
+        start_dice_description_backfill()
     except Exception as exc:
         detail = f"MySQL save failed: {exc}"
         finish_scrape_run(run_id, job_count_value=0, error=detail[:2000])

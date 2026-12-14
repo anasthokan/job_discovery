@@ -134,6 +134,45 @@ class JobBoardCatalogTests(unittest.TestCase):
         self.assertEqual([job["platform"] for job in picked], ["Greenhouse", "LinkedIn"])
         self.assertEqual(len(filter_jobs(jobs, [], "All", "All", 30)), 3)
 
+    def test_same_title_company_and_location_is_listed_once(self):
+        jobs = [
+            {
+                "title": "Instructor",
+                "company": "Barry's",
+                "platform": "Rippling",
+                "state": "California",
+                "location": "Los Angeles, CA",
+                "daysAgo": 1,
+                "description": "short",
+            },
+            {
+                "title": " instructor ",
+                "company": "barry's",
+                "platform": "Rippling",
+                "state": "California",
+                "location": "Los Angeles, CA",
+                "daysAgo": 2,
+                "description": "a longer class description",
+            },
+            {
+                "title": "Instructor",
+                "company": "Barry's",
+                "platform": "Rippling",
+                "state": "New York",
+                "location": "New York, NY",
+                "daysAgo": 1,
+                "description": "other city",
+            },
+        ]
+        picked = filter_jobs(jobs, [], "All", "All", 30)
+        self.assertEqual(
+            [(job["location"], job["description"]) for job in picked],
+            [
+                ("Los Angeles, CA", "a longer class description"),
+                ("New York, NY", "other city"),
+            ],
+        )
+
 
 class DashboardFilterTests(unittest.TestCase):
     @patch("api.listing_filter_values", return_value=SAVED_FILTERS)

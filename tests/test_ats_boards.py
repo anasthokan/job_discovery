@@ -12,6 +12,7 @@ from jobscraper.ats_boards import (
     jobs_from_rippling,
     rippling_jobs_url,
 )
+from jobscraper.agent_reach import rippling_description_from_html
 from jobscraper.locations import is_usa_job
 from jobscraper.sources import BY_ID
 
@@ -100,6 +101,20 @@ class AtsBoardTests(unittest.TestCase):
         self.assertIn("San Francisco", jobs[0]["location"])
         self.assertNotIn("Toronto", jobs[0]["location"])
         self.assertTrue(is_usa_job("", jobs[0]["location"], allow_bare_remote=False))
+
+    def test_rippling_page_keeps_the_role_description(self):
+        page = (
+            '<html><script id="__NEXT_DATA__" type="application/json">'
+            '{"props":{"pageProps":{"apiData":{"jobPost":{"description":{'
+            '"role":"<p>Read studies and write the report for the referring physician. '
+            'The role is remote and covers weekday shifts across the imaging schedule.</p>",'
+            '"company":"<p>SimonMed Imaging is a radiology practice with clinics in several states.</p>"'
+            "}}}}}}</script></html>"
+        )
+        text = rippling_description_from_html(page)
+        self.assertIn("Read studies and write the report", text)
+        self.assertIn("SimonMed Imaging is a radiology practice", text)
+        self.assertNotIn("<p>", text)
 
     def test_gem_maps_remote_us_roles(self):
         jobs = jobs_from_gem(

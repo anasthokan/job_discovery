@@ -705,20 +705,33 @@ def start_startup_maintenance() -> None:
     ).start()
 
 
-_DICE_BACKFILL_STARTED = False
+_DICE_BACKFILL_LOCK = threading.Lock()
+_DICE_BACKFILL_RUNNING = False
 
 
 def start_dice_description_backfill() -> None:
     """Fill title-only descriptions from each board's own posting page."""
-    global _DICE_BACKFILL_STARTED
-    if _DICE_BACKFILL_STARTED or not mysql_configured():
+    global _DICE_BACKFILL_RUNNING
+    if not mysql_configured():
         return
-    _DICE_BACKFILL_STARTED = True
+    with _DICE_BACKFILL_LOCK:
+        if _DICE_BACKFILL_RUNNING:
+            return
+        _DICE_BACKFILL_RUNNING = True
     threading.Thread(
-        target=_fill_short_dice_descriptions,
+        target=_run_description_backfill,
         name="posting-descriptions",
         daemon=True,
     ).start()
+
+
+def _run_description_backfill() -> None:
+    global _DICE_BACKFILL_RUNNING
+    try:
+        _fill_short_dice_descriptions()
+    finally:
+        with _DICE_BACKFILL_LOCK:
+            _DICE_BACKFILL_RUNNING = False
 
 
 def _fill_short_dice_descriptions() -> None:
@@ -734,7 +747,7 @@ def _fill_short_dice_descriptions() -> None:
         with conn.cursor() as cur:
             cur.execute(
                 f"SELECT id, url, title, platform FROM {JOBS_TABLE} "
-                f"WHERE platform IN ('Dice', 'LinkedIn', 'Y Combinator', 'SmartRecruiters') "
+                f"WHERE platform IN ('Dice', 'LinkedIn', 'Y Combinator', 'SmartRecruiters', 'Rippling') "
                 f"AND CHAR_LENGTH(description) < 120 AND TRIM(url) <> ''"
             )
             rows = list(cur.fetchall() or [])
