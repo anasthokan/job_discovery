@@ -38,10 +38,10 @@ Start-Sleep -Seconds 4
 $health = Invoke-RestMethod -Uri "http://127.0.0.1:9001/api/health" -TimeoutSec 20
 Write-Host ($health | ConvertTo-Json -Compress)
 
-$filters = Invoke-RestMethod -Uri "http://127.0.0.1:9001/api/filters" -TimeoutSec 20
-$wanted = @("Dover", "JobDataPool", "OpenTrain", "Techmap", "JazzHR")
-$found = $filters.platforms | Where-Object { $wanted -contains $_ }
-Write-Host "Loaded platforms: $($found -join ', ')" -ForegroundColor Green
-if ($found.Count -lt 5) {
-  Write-Host "WARNING: new platforms missing - process may still be on old code." -ForegroundColor Yellow
+$filters = Invoke-RestMethod -Uri "http://127.0.0.1:9001/api/filters" -TimeoutSec 60
+$stateCount = @($filters.states).Count
+$platformCount = @($filters.platforms).Count
+Write-Host "Filter states: $stateCount  platforms: $platformCount  years max: $($filters.years.max)" -ForegroundColor Green
+if ($stateCount -le 1 -or $platformCount -le 1) {
+  Write-Host "WARNING: saved filter options are empty. States and job boards did not load." -ForegroundColor Yellow
 }

@@ -1688,32 +1688,61 @@ def _collect_listing_filters(rows: list[dict]) -> dict:
 
 
 def _query_listing_filter_values() -> dict | None:
-    """Read filter columns in one pass.
+    """Distinct values, one small query per column.
 
-    A UNION of per-column GROUP BY scans walked the jobs table eleven times
-    and ran into the 20s session limit, so state, platform, work model, job
-    type, and experience never came back. Description text stays out of this
-    SELECT.
+    Reading every job row in one SELECT, or UNIONing eleven GROUP BYs, either
+    hit the 20s MySQL limit or came back without state, platform, work model,
+    job type, and experience. Each column is its own DISTINCT. The session
+    time limit is lifted for these reads. Description text is not selected.
     """
     if not mysql_configured():
         return _empty_listing_filters()
-    columns = ", ".join(_LISTING_VALUE_COLUMNS)
+    found = _empty_listing_filters()
     try:
         conn = get_conn()
         if conn is None:
             return _empty_listing_filters()
         with conn.cursor() as cur:
+            try:
+                cur.execute("SET SESSION max_execution_time=0")
+            except Exception:
+                pass
+            for column in _LISTING_VALUE_COLUMNS:
+                cur.execute(
+                    f"SELECT DISTINCT `{column}` AS item FROM {JOBS_TABLE} "
+                    f"WHERE {_VISIBLE_JOB_SQL} "
+                    f"AND `{column}` IS NOT NULL AND TRIM(`{column}`) <> '' "
+                    f"AND LOWER(TRIM(`{column}`)) <> 'unknown'",
+                    _VISIBLE_JOB_PARAMS,
+                )
+                for row in cur.fetchall() or []:
+                    lowered = {str(key).lower(): value for key, value in (row or {}).items()}
+                    raw = lowered.get("item")
+                    if raw is None:
+                        raw = lowered.get(column)
+                    text = str(raw or "").strip()
+                    if text and text.lower() != "unknown":
+                        found[column].append(text)
             cur.execute(
-                f"SELECT {columns}, years_experience FROM {JOBS_TABLE} "
-                f"WHERE {_VISIBLE_JOB_SQL}",
+                f"SELECT MIN(years_experience) AS years_min, MAX(years_experience) AS years_max "
+                f"FROM {JOBS_TABLE} "
+                f"WHERE {_VISIBLE_JOB_SQL} AND years_experience IS NOT NULL",
                 _VISIBLE_JOB_PARAMS,
             )
-            rows = cur.fetchall() or []
+            span = {str(key).lower(): value for key, value in (cur.fetchone() or {}).items()}
+            for key in ("years_min", "years_max"):
+                raw = span.get(key)
+                if raw is None or str(raw).strip() == "":
+                    continue
+                try:
+                    found[key] = int(raw)
+                except (TypeError, ValueError):
+                    continue
     except Exception:
         close_conn()
         log.exception("listing filter lookup failed")
         return None
-    return _collect_listing_filters(rows)
+    return found
 
 
 def job_count() -> int:
