@@ -1570,6 +1570,24 @@ def load_jobs_by_title(tokens: list[str], *, platform: str = "All", days: int | 
         return []
 
 
+def _set_read_timeout(conn, seconds: int | None) -> tuple[object, object]:
+    """Raise the socket read wait for one long listing query, then restore it."""
+    previous = getattr(conn, "_read_timeout", None)
+    sock = getattr(conn, "_sock", None)
+    if seconds is None:
+        return previous, sock
+    try:
+        conn._read_timeout = seconds
+    except Exception:
+        pass
+    if sock is not None:
+        try:
+            sock.settimeout(seconds)
+        except Exception:
+            pass
+    return previous, sock
+
+
 def load_jobs(description_chars: int = 800) -> list[dict]:
     load_jobs.last_error = None
     if not mysql_configured():
@@ -1578,22 +1596,41 @@ def load_jobs(description_chars: int = 800) -> list[dict]:
         preview = int(description_chars)
     except (TypeError, ValueError):
         preview = 800
-    preview = max(200, min(preview, 8000))
+    if preview <= 0:
+        preview = 0
+        description_sql = "'' AS description"
+    else:
+        preview = max(200, min(preview, 8000))
+        description_sql = f"LEFT(description, {preview}) AS description"
+    conn = None
+    previous_timeout = None
+    sock = None
     try:
         conn = get_conn()
         if conn is None:
+            load_jobs.last_error = "MySQL connection failed"
             return []
+        # The default session kills a statement at 20s, and the client read
+        # wait is also 20s. A full listing read of the saved jobs table now
+        # takes longer than that, and the API then returned an empty page.
+        previous_timeout, sock = _set_read_timeout(conn, 120)
         with conn.cursor() as cur:
+            try:
+                cur.execute("SET SESSION max_execution_time=0")
+            except Exception:
+                pass
             # raw_description stays off this query. It is a LONGTEXT, and loading it
             # for every row stalls MySQL. Description here is only a short preview;
             # the jobs API replaces it with the full column for the rows it returns.
             # Title-and-description recommend asks for a longer preview so the
             # posting body can be ranked, not only the opening lines.
+            # description_chars=0 skips the preview. /api/jobs filters on the
+            # saved columns and loads description only for the page it returns.
             cur.execute(
                 f"SELECT id AS api_id, "
                 f"COALESCE(NULLIF(source_id, ''), public_id, CAST(id AS CHAR)) AS id, "
                 f"title, company, skills, state, location, platform, "
-                f"days_ago, url, LEFT(description, {preview}) AS description, "
+                f"days_ago, url, {description_sql}, "
                 f"job_type, work_model, experience_level, "
                 f"years_experience, h1b_sponsorship, clearance_required, us_citizen_required, "
                 f"salary_min, salary_max, posted_at, e_verified, e_verify_name "
@@ -1605,6 +1642,10 @@ def load_jobs(description_chars: int = 800) -> list[dict]:
                 ("Seed", "seed-%", "%://jobs.example.com/%", "%://example.com/%"),
             )
             rows = cur.fetchall() or []
+            try:
+                cur.execute("SET SESSION max_execution_time=20000")
+            except Exception:
+                pass
         load_jobs.last_error = None
         return [_job_from_row(row) for row in rows]
     except Exception as exc:
@@ -1612,6 +1653,14 @@ def load_jobs(description_chars: int = 800) -> list[dict]:
         log.exception("MySQL load_jobs failed")
         close_conn()
         return []
+    finally:
+        if conn is not None and previous_timeout is not None:
+            _set_read_timeout(conn, previous_timeout)
+            if sock is not None:
+                try:
+                    sock.settimeout(previous_timeout)
+                except Exception:
+                    pass
 
 
 _LISTING_VALUE_COLUMNS = (

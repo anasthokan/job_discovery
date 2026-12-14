@@ -186,6 +186,39 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertNotIn("Alabama", payload["states"])
         self.assertEqual(payload["platforms"], ["All", "LinkedIn", "Greenhouse"])
 
+    @patch(
+        "api.listing_filter_values",
+        return_value={
+            "state": ["Texas", "remote", "California"],
+            "platform": ["Greenhouse", "LinkedIn"],
+            "work_model": ["remote", "onsite", "hybrid"],
+            "job_type": ["internship", "fulltime"],
+            "experience_level": ["Senior Level", "Intern/New Grad"],
+            "h1b_sponsorship": ["no", "yes"],
+            "e_verified": ["false", "true"],
+            "clearance_required": ["yes"],
+            "us_citizen_required": ["no"],
+            "years_min": 1,
+            "years_max": 8,
+        },
+    )
+    def test_menus_read_the_saved_column_names(self, _saved):
+        payload = filters()
+        menus = {row["id"]: row for row in payload["filters"]}
+        self.assertEqual(
+            [row["value"] for row in menus["location"]["options"]],
+            ["Remote", "California", "Texas"],
+        )
+        self.assertEqual(
+            [row["value"] for row in menus["job_boards"]["options"]],
+            ["linkedin", "greenhouse"],
+        )
+        self.assertEqual(payload["platforms"], ["All", "LinkedIn", "Greenhouse"])
+        self.assertEqual(
+            [row["value"] for row in menus["work_model"]["options"]],
+            ["onsite", "hybrid", "remote"],
+        )
+
     @patch("api.listing_filter_values", return_value=EMPTY_FILTERS)
     def test_empty_database_does_not_invent_options(self, _saved):
         payload = filters()

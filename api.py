@@ -525,11 +525,7 @@ def load_jobs_json() -> list[dict]:
     return payload if isinstance(payload, list) else []
 
 
-def load_jobs(description_chars: int = 800) -> list[dict]:
-    if mysql_configured():
-        rows = load_jobs_mysql(description_chars=description_chars)
-        if rows:
-            return rows
+def _jobs_from_json() -> list[dict]:
     from jobscraper.salary import salary_bounds
 
     annotated = []
@@ -548,6 +544,18 @@ def load_jobs(description_chars: int = 800) -> list[dict]:
         row["salaryMax"] = salary_max
         annotated.append(row)
     return annotated
+
+
+def load_jobs(description_chars: int = 800) -> list[dict]:
+    if mysql_configured():
+        rows = load_jobs_mysql(description_chars=description_chars)
+        if rows:
+            return rows
+        # A timed-out MySQL read used to fall through to an empty JSON file,
+        # and /api/jobs then answered 200 with zero listings.
+        if getattr(load_jobs_mysql, "last_error", None):
+            return _jobs_from_json()
+    return _jobs_from_json()
 
 
 def cache_meta() -> dict:
@@ -1312,6 +1320,15 @@ def _state_options(raw_values: list) -> list[dict]:
     return [{"value": name, "label": name} for name in names]
 
 
+def _saved_filter_list(saved: dict, *keys: str) -> list:
+    """Read a saved-job menu from either the column name or the older plural key."""
+    for key in keys:
+        values = saved.get(key)
+        if values:
+            return list(values)
+    return []
+
+
 def _years_max(saved: dict) -> int:
     high = saved.get("years_max")
     if high is None:
@@ -1334,7 +1351,7 @@ def _dashboard_filters(saved: dict, boards: list[dict]) -> list[dict]:
             "all": {"label": "All locations within the US", "query": "state", "value": "All"},
             "city": {"query": "city", "placeholder": "Enter a city or area"},
             "query": "state",
-            "options": _state_options(saved.get("states") or []),
+            "options": _state_options(_saved_filter_list(saved, "states", "state")),
         },
         {
             "id": "job_boards",
@@ -1353,21 +1370,24 @@ def _dashboard_filters(saved: dict, boards: list[dict]) -> list[dict]:
             "label": "Work model",
             "control": "multi",
             "query": "work_model",
-            "options": _choice_options("work_model", saved.get("work_models") or []),
+            "options": _choice_options("work_model", _saved_filter_list(saved, "work_models", "work_model")),
         },
         {
             "id": "job_type",
             "label": "Job type",
             "control": "multi",
             "query": "job_type",
-            "options": _choice_options("job_type", saved.get("job_types") or []),
+            "options": _choice_options("job_type", _saved_filter_list(saved, "job_types", "job_type")),
         },
         {
             "id": "experience_level",
             "label": "Experience level",
             "control": "multi",
             "query": "experience_level",
-            "options": _choice_options("experience_level", saved.get("experience_levels") or []),
+            "options": _choice_options(
+                "experience_level",
+                _saved_filter_list(saved, "experience_levels", "experience_level"),
+            ),
         },
         {
             "id": "h1b_sponsorship",
@@ -1409,7 +1429,7 @@ def _dashboard_filters(saved: dict, boards: list[dict]) -> list[dict]:
 @app.get("/api/filters")
 def filters():
     saved = listing_filter_values()
-    boards = saved_job_boards(saved.get("platforms") or [])
+    boards = saved_job_boards(_saved_filter_list(saved, "platforms", "platform"))
     menus = _dashboard_filters(saved, boards)
     by_id = {row["id"]: row for row in menus}
     states = [row["value"] for row in by_id["location"]["options"]]
@@ -1439,7 +1459,7 @@ def job_board_filters(
 ):
     """Job boards dropdown. Only platforms stored on a saved job."""
     saved = listing_filter_values()
-    rows = saved_job_boards(saved.get("platforms") or [], q)
+    rows = saved_job_boards(_saved_filter_list(saved, "platforms", "platform"), q)
     return {"job_boards": rows, "count": len(rows), "query": q.strip()}
 
 
@@ -1570,7 +1590,7 @@ def get_jobs(
         description="1-based page. Overrides offset. Uses limit, or 20 when limit is omitted.",
     ),
 ):
-    jobs = filter_jobs(load_jobs(), parse_keywords(keywords), state, platform, days, city)
+    jobs = filter_jobs(load_jobs(0), parse_keywords(keywords), state, platform, days, city)
     wanted = e_verified.strip().lower()
     wanted = {"yes": "true", "no": "false", "1": "true", "0": "false"}.get(wanted, wanted)
     if wanted in {"true", "false", "unknown"}:
@@ -1599,6 +1619,11 @@ def get_jobs(
         **cache_meta(),
     }
     db_error = getattr(load_jobs_mysql, "last_error", None)
+    if db_error and total == 0:
+        raise HTTPException(
+            status_code=503,
+            detail="Job listings could not be loaded from MySQL. Try again.",
+        )
     if db_error:
         payload["mysql_error"] = db_error
         payload["stored"] = mysql_job_count()
