@@ -734,6 +734,17 @@ def _run_description_backfill() -> None:
             _DICE_BACKFILL_RUNNING = False
 
 
+_SHORT_DESCRIPTION_PLATFORMS = (
+    "BambooHR",
+    "Dice",
+    "LinkedIn",
+    "Rippling",
+    "SmartRecruiters",
+    "Workday",
+    "Y Combinator",
+)
+
+
 def _fill_short_dice_descriptions() -> None:
     import time
     import urllib.error
@@ -743,67 +754,78 @@ def _fill_short_dice_descriptions() -> None:
     conn = get_conn()
     if conn is None:
         return
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                f"SELECT id, url, title, platform FROM {JOBS_TABLE} "
-                f"WHERE platform IN ('Dice', 'LinkedIn', 'Y Combinator', 'SmartRecruiters', 'Rippling') "
-                f"AND CHAR_LENGTH(description) < 120 AND TRIM(url) <> ''"
-            )
-            rows = list(cur.fetchall() or [])
-    except Exception:
-        close_conn()
-        log.exception("Could not list short job descriptions")
-        return
-    if not rows:
-        return
-    log.info("Filling %s short descriptions from posting pages", len(rows))
     filled = 0
-    failures = 0
-    for row in rows:
-        time.sleep(0.25)
-        url = str(row.get("url") or "").strip()
-        if not url:
-            continue
-        try:
-            text = fetch_posting_paragraph(row.get("platform") or "", url)
-        except urllib.error.HTTPError as exc:
-            if exc.code not in {404, 410}:
-                failures += 1
-            if failures >= 20:
-                log.warning("Stopped description fill after repeated request failures")
-                break
-            continue
-        except Exception:
-            failures += 1
-            if failures >= 20:
-                log.warning("Stopped description fill after repeated request failures")
-                break
-            continue
-        failures = 0
-        if not text:
-            continue
-        payload = json.dumps({"jobDescription": text}, ensure_ascii=False)
+    for platform in _SHORT_DESCRIPTION_PLATFORMS:
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    f"UPDATE {JOBS_TABLE} SET description = %s, "
-                    f"raw_description = IF("
-                    f"JSON_VALID(raw_description) AND CHAR_LENGTH(raw_description) > 2 "
-                    f"AND CAST(raw_description AS CHAR) NOT LIKE %s, "
-                    f"JSON_MERGE_PATCH(raw_description, %s), "
-                    f"IF(CHAR_LENGTH(raw_description) > 2 AND CAST(raw_description AS CHAR) NOT LIKE %s, "
-                    f"raw_description, %s)) "
-                    f"WHERE id = %s AND CHAR_LENGTH(description) < CHAR_LENGTH(%s)",
-                    (text, '%"api_id"%', payload, '%"api_id"%', payload, row["id"], text),
+                    f"SELECT id, url, title, platform FROM {JOBS_TABLE} "
+                    f"WHERE platform = %s AND CHAR_LENGTH(description) < 120 AND TRIM(url) <> ''",
+                    (platform,),
                 )
-            filled += 1
+                rows = list(cur.fetchall() or [])
         except Exception:
             close_conn()
-            conn = get_conn()
-            if conn is None:
-                break
-            log.exception("Job description update failed")
+            log.exception("Could not list short job descriptions")
+            return
+        if not rows:
+            continue
+        pause = 0.6 if platform == "Workday" else 0.25
+        log.info("Filling %s short %s descriptions from posting pages", len(rows), platform)
+        failures = 0
+        rate_limits = 0
+        for row in rows:
+            time.sleep(pause)
+            url = str(row.get("url") or "").strip()
+            if not url:
+                continue
+            try:
+                text = fetch_posting_paragraph(platform, url)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429:
+                    rate_limits += 1
+                    time.sleep(3)
+                    if rate_limits >= 8:
+                        log.warning("Stopped %s description fill after rate limits", platform)
+                        break
+                    continue
+                if exc.code not in {404, 410}:
+                    failures += 1
+                if failures >= 20:
+                    log.warning("Stopped %s description fill after repeated request failures", platform)
+                    break
+                continue
+            except Exception:
+                failures += 1
+                if failures >= 20:
+                    log.warning("Stopped %s description fill after repeated request failures", platform)
+                    break
+                continue
+            failures = 0
+            if not text:
+                continue
+            payload = json.dumps({"jobDescription": text}, ensure_ascii=False)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"UPDATE {JOBS_TABLE} SET description = %s, "
+                        f"raw_description = IF("
+                        f"JSON_VALID(raw_description) AND CHAR_LENGTH(raw_description) > 2 "
+                        f"AND CAST(raw_description AS CHAR) NOT LIKE %s, "
+                        f"JSON_MERGE_PATCH(raw_description, %s), "
+                        f"IF(CHAR_LENGTH(raw_description) > 2 AND CAST(raw_description AS CHAR) NOT LIKE %s, "
+                        f"raw_description, %s)) "
+                        f"WHERE id = %s AND CHAR_LENGTH(description) < CHAR_LENGTH(%s)",
+                        (text, '%"api_id"%', payload, '%"api_id"%', payload, row["id"], text),
+                    )
+                filled += 1
+            except Exception:
+                close_conn()
+                conn = get_conn()
+                if conn is None:
+                    log.info("Filled %s descriptions from posting pages", filled)
+                    return
+                log.exception("Job description update failed")
     log.info("Filled %s descriptions from posting pages", filled)
 
 

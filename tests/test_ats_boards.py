@@ -12,7 +12,13 @@ from jobscraper.ats_boards import (
     jobs_from_rippling,
     rippling_jobs_url,
 )
-from jobscraper.agent_reach import rippling_description_from_html
+from jobscraper.agent_reach import (
+    bamboohr_description,
+    bamboohr_detail_url,
+    rippling_description_from_html,
+    workday_description,
+    workday_detail_url,
+)
 from jobscraper.locations import is_usa_job
 from jobscraper.sources import BY_ID
 
@@ -114,6 +120,49 @@ class AtsBoardTests(unittest.TestCase):
         text = rippling_description_from_html(page)
         self.assertIn("Read studies and write the report", text)
         self.assertIn("SimonMed Imaging is a radiology practice", text)
+        self.assertNotIn("<p>", text)
+
+    def test_workday_detail_url_points_at_the_job_json(self):
+        url = (
+            "https://intel.wd1.myworkdayjobs.com/External/job/US-Oregon-Hillsboro/"
+            "XMLNAME-3DIC-Defect-Metrology_JR0289571-1"
+        )
+        self.assertEqual(
+            workday_detail_url(url),
+            "https://intel.wd1.myworkdayjobs.com/wday/cxs/intel/External/job/"
+            "US-Oregon-Hillsboro/XMLNAME-3DIC-Defect-Metrology_JR0289571-1",
+        )
+        text = workday_description(
+            {
+                "jobPostingInfo": {
+                    "jobDescription": (
+                        "<p>Diagnose defects across the 3DIC process and write the yield report "
+                        "for the Hillsboro metrology team. The role covers weekday production support.</p>"
+                    )
+                }
+            }
+        )
+        self.assertIn("Diagnose defects across the 3DIC process", text)
+        self.assertNotIn("<p>", text)
+
+    def test_bamboohr_detail_keeps_the_opening_description(self):
+        self.assertEqual(
+            bamboohr_detail_url("https://flyio.bamboohr.com/careers/60"),
+            "https://flyio.bamboohr.com/careers/60/detail",
+        )
+        text = bamboohr_description(
+            {
+                "result": {
+                    "jobOpening": {
+                        "description": (
+                            "<p>Support the CEO across scheduling, travel, and the operating cadence. "
+                            "The assistant keeps the leadership week organized and follows through on open items.</p>"
+                        )
+                    }
+                }
+            }
+        )
+        self.assertIn("Support the CEO across scheduling", text)
         self.assertNotIn("<p>", text)
 
     def test_gem_maps_remote_us_roles(self):

@@ -25,7 +25,11 @@ from jobscraper.agent_reach import (
     parse_hn_comment,
     parse_linkedin_markdown,
     parse_yc_markdown,
+    bamboohr_description,
+    bamboohr_detail_url,
     posting_paragraph,
+    workday_description,
+    workday_detail_url,
     yc_jobs_url,
 )
 from jobscraper.aggregator_source import KEYED_PLATFORMS
@@ -1414,19 +1418,35 @@ class JobsSpider(scrapy.Spider):
             if remote_type and "remote" in remote_type.lower() and "remote" not in location.lower():
                 location = f"{location} · Remote"
             posted = row.get("postedOn") or ""
-            yield from self._emit(
-                id=f"workday-{company}-{ident}",
-                title=row.get("title"),
-                company=company,
-                skills=as_list(remote_type),
-                state=parse_state(location),
-                location=location,
-                platform="Workday",
-                daysAgo=days_ago(posted),
-                url=url,
-                posted_at=str(posted),
-                search_text=f"{row.get('title') or ''} {location}",
-                raw=row,
+            job = {
+                "id": f"workday-{company}-{ident}",
+                "title": row.get("title"),
+                "company": company,
+                "skills": as_list(remote_type),
+                "state": parse_state(location),
+                "location": location,
+                "platform": "Workday",
+                "daysAgo": days_ago(posted),
+                "url": url,
+                "posted_at": str(posted),
+                "job_type": "",
+                "search_text": f"{row.get('title') or ''} {location}",
+                "raw": row,
+            }
+            detail = workday_detail_url(url)
+            if not detail:
+                yield from self._emit_listing(job)
+                continue
+            yield scrapy.Request(
+                detail,
+                callback=self.parse_workday_detail,
+                errback=self.errback_keep_listing,
+                headers={
+                    "Accept": "application/json",
+                    "Referer": f"https://{host}/{site}" if host and site else "",
+                },
+                cb_kwargs={"job": job},
+                meta={"download_timeout": 25},
             )
         if len(rows) >= 20 and offset + 20 < PAGE_SAFETY * 20:
             yield self._workday_request(board, offset + 20, first_id or lead)
@@ -1458,21 +1478,74 @@ class JobsSpider(scrapy.Spider):
             location = location or "Remote"
             ident = str(row.get("id") or row.get("jobOpeningName") or "")
             url = f"https://{company}.bamboohr.com/careers/{ident}" if ident else ""
-            yield from self._emit(
-                id=f"bamboohr-{company}-{ident}",
-                title=row.get("jobOpeningName") or row.get("title"),
-                company=display,
-                skills=as_list(row.get("departmentLabel")),
-                state=parse_state(location),
-                location=location,
-                platform="BambooHR",
-                daysAgo=days_ago(row.get("datePosted") or ""),
-                url=url,
-                posted_at=str(row.get("datePosted") or ""),
-                job_type=row.get("employmentStatusLabel") or row.get("employmentType") or "",
-                search_text=row.get("jobOpeningName") or "",
-                raw=row,
+            job = {
+                "id": f"bamboohr-{company}-{ident}",
+                "title": row.get("jobOpeningName") or row.get("title"),
+                "company": display,
+                "skills": as_list(row.get("departmentLabel")),
+                "state": parse_state(location),
+                "location": location,
+                "platform": "BambooHR",
+                "daysAgo": days_ago(row.get("datePosted") or ""),
+                "url": url,
+                "posted_at": str(row.get("datePosted") or ""),
+                "job_type": row.get("employmentStatusLabel") or row.get("employmentType") or "",
+                "search_text": row.get("jobOpeningName") or "",
+                "raw": row,
+            }
+            detail = bamboohr_detail_url(url)
+            if not detail:
+                yield from self._emit_listing(job)
+                continue
+            yield scrapy.Request(
+                detail,
+                callback=self.parse_bamboohr_detail,
+                errback=self.errback_keep_listing,
+                headers={"Accept": "application/json"},
+                cb_kwargs={"job": job},
+                meta={"download_timeout": 25},
             )
+
+    def _emit_listing(self, job: dict, description: str = ""):
+        raw = job.get("raw")
+        if description:
+            raw = dict(raw or {})
+            raw["jobDescription"] = description
+        yield from self._emit(
+            id=job.get("id"),
+            title=job.get("title"),
+            company=job.get("company"),
+            skills=job.get("skills") or [],
+            state=job.get("state") or "",
+            location=job.get("location") or "",
+            platform=job.get("platform") or "",
+            daysAgo=job.get("daysAgo") or 0,
+            url=job.get("url") or "",
+            posted_at=job.get("posted_at") or "",
+            job_type=job.get("job_type") or "",
+            search_text=description or job.get("search_text") or "",
+            raw=raw,
+        )
+
+    def errback_keep_listing(self, failure):
+        request = getattr(failure, "request", None)
+        job = (getattr(request, "cb_kwargs", None) or {}).get("job") if request else None
+        if job:
+            yield from self._emit_listing(job)
+
+    def parse_workday_detail(self, response, job):
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        yield from self._emit_listing(job, workday_description(payload))
+
+    def parse_bamboohr_detail(self, response, job):
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        yield from self._emit_listing(job, bamboohr_description(payload))
 
     def parse_recruitee(self, response, company=""):
         payload = self._json(response)

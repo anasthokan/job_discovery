@@ -476,6 +476,46 @@ def smartrecruiters_description(payload: dict) -> str:
     return posting_paragraph(" ".join(parts))
 
 
+_WORKDAY_JOB_URL = re.compile(
+    r"^https://(?P<host>[^/]+)/(?P<site>[^/]+)(?P<path>/job/.+)$",
+    re.I,
+)
+
+
+def workday_detail_url(url: str) -> str:
+    """Public Workday JSON for one job. The jobs list has no description."""
+    match = _WORKDAY_JOB_URL.match((url or "").strip())
+    if not match or "myworkdayjobs.com" not in match.group("host").lower():
+        return ""
+    host = match.group("host")
+    tenant = host.split(".", 1)[0]
+    return f"https://{host}/wday/cxs/{tenant}/{match.group('site')}{match.group('path')}"
+
+
+def workday_description(payload: dict) -> str:
+    info = payload.get("jobPostingInfo") if isinstance(payload, dict) else None
+    html_text = info.get("jobDescription") if isinstance(info, dict) else ""
+    text = re.sub(r"<[^>]+>", " ", str(html_text or ""))
+    return posting_paragraph(text)
+
+
+def bamboohr_detail_url(url: str) -> str:
+    target = (url or "").split("?")[0].rstrip("/")
+    if not target or "bamboohr.com/careers/" not in target.lower():
+        return ""
+    if target.endswith("/detail"):
+        return target
+    return f"{target}/detail"
+
+
+def bamboohr_description(payload: dict) -> str:
+    result = payload.get("result") if isinstance(payload, dict) else None
+    opening = result.get("jobOpening") if isinstance(result, dict) else None
+    html_text = opening.get("description") if isinstance(opening, dict) else ""
+    text = re.sub(r"<[^>]+>", " ", str(html_text or ""))
+    return posting_paragraph(text)
+
+
 def rippling_description_from_html(page: str) -> str:
     """Role and company text from a Rippling job page."""
     match = re.search(
@@ -531,6 +571,16 @@ def fetch_posting_paragraph(platform: str, url: str) -> str:
             f"{match.group(1)}/postings/{match.group(2)}"
         )
         headers["Accept"] = "application/json"
+    elif name == "Workday":
+        target = workday_detail_url(target)
+        if not target:
+            return ""
+        headers["Accept"] = "application/json"
+    elif name == "BambooHR":
+        target = bamboohr_detail_url(target)
+        if not target:
+            return ""
+        headers["Accept"] = "application/json"
     request = urllib.request.Request(target, headers=headers)
     with urllib.request.urlopen(request, timeout=25) as response:
         page = response.read().decode("utf-8", "ignore")
@@ -548,6 +598,18 @@ def fetch_posting_paragraph(platform: str, url: str) -> str:
         return smartrecruiters_description(payload)
     if name == "Rippling":
         return rippling_description_from_html(page)
+    if name == "Workday":
+        try:
+            payload = json.loads(page)
+        except json.JSONDecodeError:
+            return ""
+        return workday_description(payload)
+    if name == "BambooHR":
+        try:
+            payload = json.loads(page)
+        except json.JSONDecodeError:
+            return ""
+        return bamboohr_description(payload)
     return ""
 
 
