@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS {JOBS_TABLE} (
   currency VARCHAR(8) NOT NULL DEFAULT 'USD',
   PRIMARY KEY (id),
   UNIQUE KEY uk_jobs_public_id (public_id),
-  UNIQUE KEY uk_jobs_source_id (source_id)
+  UNIQUE KEY uk_jobs_source_id (source_id),
+  KEY idx_jobs_posted_at (posted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 """
 
@@ -677,6 +678,7 @@ def _startup_maintenance() -> None:
     """Backfill and cleanup after uvicorn is already listening on port 9001."""
     global _EVERIFY_INDEX
     try:
+        ensure_jobs_posted_index()
         delete_placeholder_jobs()
         backfill_listing_fields()
         _EVERIFY_INDEX = None
@@ -1621,6 +1623,399 @@ def _set_read_timeout(conn, seconds: int | None) -> tuple[object, object]:
         except Exception:
             pass
     return previous, sock
+
+
+def posted_window_seconds(days: int) -> int:
+    """Seconds of posted_at history that still fall inside the days menu.
+
+    daysAgo is whole days from posted_at. A posted_at of exactly ``days + 1``
+    days ago is already outside the menu, so the window stops one second sooner.
+    """
+    try:
+        count = max(int(days), 0)
+    except (TypeError, ValueError):
+        count = 0
+    return (count + 1) * 86400 - 1
+
+
+_DAYS_SORT_SQL = (
+    "CASE WHEN posted_at IS NULL THEN COALESCE(days_ago, 0) "
+    "ELSE GREATEST(0, TIMESTAMPDIFF(SECOND, posted_at, UTC_TIMESTAMP()) DIV 86400) END"
+)
+_PAGE_COLUMNS = (
+    "id AS api_id, "
+    "COALESCE(NULLIF(source_id, ''), public_id, CAST(id AS CHAR)) AS id, "
+    "title, company, skills, state, location, platform, "
+    "days_ago, url, '' AS description, "
+    "job_type, work_model, experience_level, "
+    "years_experience, h1b_sponsorship, clearance_required, us_citizen_required, "
+    "salary_min, salary_max, posted_at, e_verified, e_verify_name, "
+    "last_seen_at, "
+    f"{_DAYS_SORT_SQL} AS days_sort"
+)
+_POSTED_INDEX = "idx_jobs_posted_at"
+_POSTED_INDEX_LOCK = threading.Lock()
+_POSTED_INDEX_STARTED = False
+_WINDOW_SQL = True
+
+
+def _jobs_page_where(
+    *,
+    keywords: list[str],
+    state: str,
+    platforms: list[str] | None,
+    city: str,
+    e_verified: str,
+    work_models: list[str],
+    job_types: list[str],
+    experience_levels: list[str],
+    h1b: list[str],
+    clearance: list[str],
+    citizen: list[str],
+    years: int | None,
+) -> tuple[str, list]:
+    """Filters that do not depend on posted_at. The date window is added by the caller."""
+    from jobscraper.locations import city_filter_sql, state_filter_sql, usa_keep_sql
+
+    clauses = [_VISIBLE_JOB_SQL]
+    params: list = list(_VISIBLE_JOB_PARAMS)
+    usa_sql, usa_params = usa_keep_sql()
+    clauses.append(f"({usa_sql})")
+    params.extend(usa_params)
+    state_sql, state_params = state_filter_sql(state)
+    if state_sql:
+        clauses.append(state_sql)
+        params.extend(state_params)
+    city_sql, city_params = city_filter_sql(city)
+    if city_sql:
+        clauses.append(city_sql)
+        params.extend(city_params)
+    if platforms:
+        clauses.append(f"platform IN ({', '.join(['%s'] * len(platforms))})")
+        params.extend(platforms)
+    for token in keywords or []:
+        cleaned = str(token or "").strip().lower()
+        if not cleaned:
+            continue
+        clauses.append(
+            "LOCATE(%s, LOWER(CONCAT_WS(' ', title, company, location, CAST(skills AS CHAR)))) > 0"
+        )
+        params.append(cleaned)
+    if e_verified in {"true", "false", "unknown"}:
+        clauses.append(
+            "CASE "
+            "WHEN LOWER(IFNULL(e_verified, '')) IN ('true', 'yes', '1') THEN 'true' "
+            "WHEN LOWER(IFNULL(e_verified, '')) IN ('false', 'no', '0') THEN 'false' "
+            "ELSE 'unknown' END = %s"
+        )
+        params.append(e_verified)
+    _equals = (
+        ("work_model", work_models, "unknown"),
+        ("job_type", job_types, "fulltime"),
+        ("experience_level", experience_levels, "unknown"),
+        ("h1b_sponsorship", h1b, "unknown"),
+        ("clearance_required", clearance, "unknown"),
+        ("us_citizen_required", citizen, "no"),
+    )
+    for column, values, default in _equals:
+        if not values:
+            continue
+        slots = ", ".join(["%s"] * len(values))
+        clauses.append(f"COALESCE(NULLIF({column}, ''), %s) IN ({slots})")
+        params.append(default)
+        params.extend(values)
+    if years is not None:
+        clauses.append("(years_experience IS NULL OR years_experience <= %s)")
+        params.append(int(years))
+    return " AND ".join(clauses), params
+
+
+def _ranked_from(where_sql: str) -> str:
+    partition = (
+        "IF("
+        "CHAR_LENGTH(TRIM(IFNULL(title, ''))) = 0 "
+        "OR CHAR_LENGTH(TRIM(IFNULL(company, ''))) = 0, "
+        "CONCAT('#', api_id), "
+        "CONCAT(LOWER(TRIM(title)), CHAR(1), LOWER(TRIM(IFNULL(company, ''))), "
+        "CHAR(1), LOWER(TRIM(IFNULL(location, ''))))"
+        ")"
+    )
+    union = (
+        f"SELECT {_PAGE_COLUMNS} FROM {JOBS_TABLE} "
+        f"WHERE posted_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL %s SECOND) AND {where_sql} "
+        f"UNION ALL "
+        f"SELECT {_PAGE_COLUMNS} FROM {JOBS_TABLE} "
+        f"WHERE posted_at IS NULL AND COALESCE(days_ago, 0) <= %s AND {where_sql}"
+    )
+    if not _WINDOW_SQL:
+        return f"SELECT * FROM ({union}) src WHERE days_sort <= %s"
+    return (
+        "SELECT * FROM ("
+        f"SELECT src.*, ROW_NUMBER() OVER (PARTITION BY {partition} "
+        "ORDER BY src.last_seen_at DESC, src.api_id DESC) AS rn "
+        f"FROM ({union}) src"
+        ") numbered WHERE rn = 1 AND days_sort <= %s"
+    )
+
+
+def jobs_page_statement(
+    *,
+    keywords: list[str] | None = None,
+    state: str = "All",
+    platforms: list[str] | None = None,
+    days: int = 30,
+    city: str = "",
+    e_verified: str = "",
+    work_models: list[str] | None = None,
+    job_types: list[str] | None = None,
+    experience_levels: list[str] | None = None,
+    h1b: list[str] | None = None,
+    clearance: list[str] | None = None,
+    citizen: list[str] | None = None,
+    years: int | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[str, list]:
+    """One paged SELECT. total_count is the filtered total, before LIMIT."""
+    where_sql, where_params = _jobs_page_where(
+        keywords=list(keywords or []),
+        state=state,
+        platforms=platforms,
+        city=city,
+        e_verified=e_verified,
+        work_models=list(work_models or []),
+        job_types=list(job_types or []),
+        experience_levels=list(experience_levels or []),
+        h1b=list(h1b or []),
+        clearance=list(clearance or []),
+        citizen=list(citizen or []),
+        years=years,
+    )
+    try:
+        day_count = max(int(days), 0)
+    except (TypeError, ValueError):
+        day_count = 0
+    body_params: list = [
+        posted_window_seconds(day_count),
+        *where_params,
+        day_count,
+        *where_params,
+        day_count,
+    ]
+    body = _ranked_from(where_sql)
+    limit_sql = ""
+    params = list(body_params)
+    if limit is None and offset > 0:
+        limit_sql = " LIMIT 18446744073709551615 OFFSET %s"
+        params.append(int(offset))
+    elif limit is not None:
+        limit_sql = " LIMIT %s OFFSET %s"
+        params.extend([int(limit), max(int(offset), 0)])
+    if _WINDOW_SQL:
+        sql = (
+            "SELECT filtered.*, COUNT(*) OVER () AS total_count "
+            f"FROM ({body}) filtered "
+            "ORDER BY days_sort ASC, title ASC"
+            f"{limit_sql}"
+        )
+    else:
+        sql = (
+            f"SELECT * FROM ({body}) filtered "
+            "ORDER BY days_sort ASC, title ASC"
+            f"{limit_sql}"
+        )
+    return sql, params
+
+
+def _jobs_count_statement(**kwargs) -> tuple[str, list]:
+    """Count only. Used when the page query does not carry total_count."""
+    kwargs = dict(kwargs)
+    kwargs["limit"] = None
+    kwargs["offset"] = 0
+    where_sql, where_params = _jobs_page_where(
+        keywords=list(kwargs.get("keywords") or []),
+        state=kwargs.get("state") or "All",
+        platforms=kwargs.get("platforms"),
+        city=kwargs.get("city") or "",
+        e_verified=kwargs.get("e_verified") or "",
+        work_models=list(kwargs.get("work_models") or []),
+        job_types=list(kwargs.get("job_types") or []),
+        experience_levels=list(kwargs.get("experience_levels") or []),
+        h1b=list(kwargs.get("h1b") or []),
+        clearance=list(kwargs.get("clearance") or []),
+        citizen=list(kwargs.get("citizen") or []),
+        years=kwargs.get("years"),
+    )
+    try:
+        day_count = max(int(kwargs.get("days") or 0), 0)
+    except (TypeError, ValueError):
+        day_count = 0
+    params: list = [
+        posted_window_seconds(day_count),
+        *where_params,
+        day_count,
+        *where_params,
+        day_count,
+    ]
+    sql = f"SELECT COUNT(*) AS total_count FROM ({_ranked_from(where_sql)}) filtered"
+    return sql, params
+
+
+def query_jobs_page(
+    *,
+    keywords: list[str] | None = None,
+    state: str = "All",
+    platforms: list[str] | None = None,
+    days: int = 30,
+    city: str = "",
+    e_verified: str = "",
+    work_models: list[str] | None = None,
+    job_types: list[str] | None = None,
+    experience_levels: list[str] | None = None,
+    h1b: list[str] | None = None,
+    clearance: list[str] | None = None,
+    citizen: list[str] | None = None,
+    years: int | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[dict], int]:
+    """Return one page and the filtered total without reading the whole jobs table."""
+    global _WINDOW_SQL
+    query_jobs_page.last_error = None
+    if not mysql_configured():
+        return [], 0
+    call = dict(
+        keywords=keywords,
+        state=state,
+        platforms=platforms,
+        days=days,
+        city=city,
+        e_verified=e_verified,
+        work_models=work_models,
+        job_types=job_types,
+        experience_levels=experience_levels,
+        h1b=h1b,
+        clearance=clearance,
+        citizen=citizen,
+        years=years,
+        limit=limit,
+        offset=offset,
+    )
+    conn = None
+    previous_timeout = None
+    sock = None
+    try:
+        conn = get_conn()
+        if conn is None:
+            query_jobs_page.last_error = "MySQL connection failed"
+            return [], 0
+        previous_timeout, sock = _set_read_timeout(conn, 90)
+        with conn.cursor() as cur:
+            try:
+                cur.execute("SET SESSION max_execution_time=80000")
+            except Exception:
+                pass
+            try:
+                rows, total = _fetch_jobs_page(cur, call)
+            except Exception as exc:
+                if _WINDOW_SQL and _window_unsupported(exc):
+                    _WINDOW_SQL = False
+                    log.warning("MySQL has no window functions; listing pages skip duplicate folding")
+                    rows, total = _fetch_jobs_page(cur, call)
+                else:
+                    raise
+            try:
+                cur.execute("SET SESSION max_execution_time=20000")
+            except Exception:
+                pass
+        query_jobs_page.last_error = None
+        return rows, total
+    except Exception as exc:
+        query_jobs_page.last_error = str(exc)[:300]
+        log.exception("MySQL jobs page failed")
+        close_conn()
+        return [], 0
+    finally:
+        if conn is not None and previous_timeout is not None:
+            _set_read_timeout(conn, previous_timeout)
+            if sock is not None:
+                try:
+                    sock.settimeout(previous_timeout)
+                except Exception:
+                    pass
+
+
+def _window_unsupported(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "row_number" in text or "window" in text or "syntax" in text
+
+
+def _fetch_jobs_page(cur, call: dict) -> tuple[list[dict], int]:
+    sql, params = jobs_page_statement(**call)
+    cur.execute(sql, params)
+    fetched = list(cur.fetchall() or [])
+    page = [_job_payload(row, include_raw=False) for row in fetched]
+    if fetched and fetched[0].get("total_count") is not None:
+        return page, int(fetched[0].get("total_count") or 0)
+    if not fetched and _WINDOW_SQL and int(call.get("offset") or 0) <= 0:
+        return [], 0
+    count_sql, count_params = _jobs_count_statement(**call)
+    cur.execute(count_sql, count_params)
+    row = cur.fetchone() or {}
+    return page, int(row.get("total_count") or 0)
+
+
+def _posted_index_present(cur) -> bool:
+    cur.execute(f"SHOW INDEX FROM {JOBS_TABLE}")
+    for row in cur.fetchall() or []:
+        lowered = {str(key).lower(): value for key, value in (row or {}).items()}
+        if str(lowered.get("key_name") or "") == _POSTED_INDEX:
+            return True
+    return False
+
+
+def ensure_jobs_posted_index() -> None:
+    """Add the posted_at index once. /api/jobs filters on that column."""
+    if not mysql_configured():
+        return
+    conn = get_conn()
+    if conn is None:
+        return
+    try:
+        with conn.cursor() as cur:
+            if _posted_index_present(cur):
+                return
+            log.info("Adding %s so job pages do not scan the whole table", _POSTED_INDEX)
+            try:
+                cur.execute(
+                    f"ALTER TABLE {JOBS_TABLE} "
+                    f"ADD INDEX {_POSTED_INDEX} (posted_at), ALGORITHM=INPLACE, LOCK=NONE"
+                )
+            except Exception:
+                log.exception("Online posted_at index failed; retrying a plain index")
+                if not _posted_index_present(cur):
+                    cur.execute(
+                        f"ALTER TABLE {JOBS_TABLE} ADD INDEX {_POSTED_INDEX} (posted_at)"
+                    )
+            log.info("Added %s", _POSTED_INDEX)
+    except Exception:
+        close_conn()
+        log.exception("Could not add %s", _POSTED_INDEX)
+
+
+def start_jobs_posted_index() -> None:
+    global _POSTED_INDEX_STARTED
+    if not mysql_configured():
+        return
+    with _POSTED_INDEX_LOCK:
+        if _POSTED_INDEX_STARTED:
+            return
+        _POSTED_INDEX_STARTED = True
+    threading.Thread(
+        target=ensure_jobs_posted_index,
+        name="jobs-posted-index",
+        daemon=True,
+    ).start()
 
 
 def load_jobs(description_chars: int = 800) -> list[dict]:

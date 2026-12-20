@@ -3,8 +3,6 @@ import json
 import logging
 import os
 import re
-import subprocess
-import sys
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -48,6 +46,7 @@ from jobscraper.job_fields import (
     _WORK_ALIASES,
     apply_listing_filters,
     infer_listing_fields,
+    listing_filter_params,
 )
 from jobscraper.locations import (
     US_SCOPED_PLATFORMS,
@@ -83,6 +82,7 @@ from jobscraper.db import (
     listing_filter_values,
     load_jobs as load_jobs_mysql,
     load_jobs_by_title,
+    query_jobs_page,
     mysql_configured,
     save_candidate as save_candidate_mysql,
     h1b_count,
@@ -93,6 +93,7 @@ from jobscraper.db import (
     start_startup_maintenance,
     upsert_jobs,
 )
+from jobscraper.job_sync import source_mysql_configured, sync_jobs_from_source
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -141,34 +142,24 @@ def _scrape_timeout() -> int | None:
 
 
 def _schedule_hours() -> list[int]:
-    hours = []
-    for part in (_env("SCRAPE_HOURS", "8,20") or "8,20").split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            hour = int(part)
-        except ValueError:
-            continue
-        if 0 <= hour <= 23:
-            hours.append(hour)
-    return hours or [8, 20]
+    """Job sync runs every hour. Kept as 0-23 for status payloads."""
+    return list(range(24))
 
 
 def scheduled_scrape() -> None:
     if not SCRAPE_LOCK.acquire(blocking=False):
-        log.warning("Scheduled scrape skipped: another scrape is running")
+        log.warning("Scheduled job sync skipped: another sync is running")
         return
     try:
         keywords = _env("SCRAPE_KEYWORDS", "")
         state = _env("SCRAPE_STATE", "All") or "All"
         platform = _env("SCRAPE_PLATFORM", "All") or "All"
         city = _env("SCRAPE_CITY", "")
-        log.info("Scheduled scrape starting keywords=%s", keywords)
+        log.info("Scheduled job sync starting from source database")
         run_spider(keywords, state, platform, city)
-        log.info("Scheduled scrape finished")
+        log.info("Scheduled job sync finished")
     except Exception:
-        log.exception("Scheduled scrape failed")
+        log.exception("Scheduled job sync failed")
     finally:
         SCRAPE_LOCK.release()
 
@@ -184,22 +175,19 @@ def _start_scheduler() -> BackgroundScheduler | None:
         log.warning("Invalid SCRAPE_TZ=%s, using UTC", tz_name)
         tz_name = "UTC"
         tz = ZoneInfo("UTC")
-    hours = _schedule_hours()
     scheduler = BackgroundScheduler(timezone=tz)
-    for hour in hours:
-        scheduler.add_job(
-            scheduled_scrape,
-            "cron",
-            hour=hour,
-            minute=0,
-            id=f"scrape-{hour}",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=3600,
-        )
+    scheduler.add_job(
+        scheduled_scrape,
+        "cron",
+        minute=0,
+        id="job-sync-hourly",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
     scheduler.start()
-    log.info("Scrape schedule: %s:00 %s", hours, tz_name)
+    log.info("Job sync schedule: every hour at :00 %s", tz_name)
     return scheduler
 
 
@@ -897,8 +885,8 @@ def _pagination(total: int, limit: int | None, offset: int) -> dict:
 
 def _empty_cache_hint() -> str:
     return (
-        "No listings in cache. POST /api/scrape?keywords=python,fastapi first, "
-        "wait for the twice-daily scrape, or call /api/recommend with refresh=true."
+        "No listings in cache. POST /api/scrape first, "
+        "wait for the hourly job sync, or call /api/recommend with refresh=true."
     )
 
 
@@ -982,8 +970,8 @@ def _recommend_payload(
             raise HTTPException(status_code=409, detail="A scrape is already running. Try again in a moment.")
         try:
             run_spider(",".join(skills) or title or body[:120], state, platform, city)
-        except subprocess.TimeoutExpired as exc:
-            raise HTTPException(status_code=504, detail="Job scrape timed out.") from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Job sync failed: {exc}") from exc
         finally:
             SCRAPE_LOCK.release()
     list_state = "All" if profile is not None and (not state or state == "All") else state
@@ -1041,57 +1029,68 @@ def _recommend_payload(
 
 
 def run_spider(keywords: str, location: str, platform: str, city: str = "") -> None:
-    DATA_FILE.parent.mkdir(exist_ok=True)
-    if DATA_FILE.exists():
-        DATA_FILE.unlink()
-    run_id = start_scrape_run(keywords, location, platform)
-    cmd = [
-        sys.executable,
-        "-m",
-        "scrapy",
-        "crawl",
-        "jobs",
-        "-a",
-        f"keywords={keywords}",
-        "-a",
-        f"location={location}",
-        "-a",
-        f"city={city}",
-        "-a",
-        f"platform={platform}",
-        "-s",
-        "LOG_LEVEL=WARNING",
-    ]
+    """Copy jobs from the source scrape database. Live board scraping is off."""
+    run_id = start_scrape_run(keywords or "source-db-sync", location, platform)
+    # Scraping is disabled. Jobs now come from SOURCE_MYSQL_* (ezyjob_job_scrap).
+    # DATA_FILE.parent.mkdir(exist_ok=True)
+    # if DATA_FILE.exists():
+    #     DATA_FILE.unlink()
+    # cmd = [
+    #     sys.executable,
+    #     "-m",
+    #     "scrapy",
+    #     "crawl",
+    #     "jobs",
+    #     "-a",
+    #     f"keywords={keywords}",
+    #     "-a",
+    #     f"location={location}",
+    #     "-a",
+    #     f"city={city}",
+    #     "-a",
+    #     f"platform={platform}",
+    #     "-s",
+    #     "LOG_LEVEL=WARNING",
+    # ]
+    # try:
+    #     result = subprocess.run(
+    #         cmd,
+    #         cwd=ROOT,
+    #         capture_output=True,
+    #         text=True,
+    #         timeout=_scrape_timeout(),
+    #         check=False,
+    #         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+    #     )
+    # except subprocess.TimeoutExpired:
+    #     finish_scrape_run(run_id, job_count_value=0, error="timeout")
+    #     raise
+    # except Exception as exc:
+    #     finish_scrape_run(run_id, job_count_value=0, error=str(exc)[:2000])
+    #     raise
+    # if result.returncode != 0:
+    #     detail = (result.stderr or result.stdout or "Scrapy crawl failed").strip()
+    #     finish_scrape_run(run_id, job_count_value=0, error=detail[-2000:])
+    #     raise HTTPException(status_code=502, detail=detail[-2000:])
+    # this_run = load_jobs_json()
+    # try:
+    #     saved = upsert_jobs(this_run)
+    #     enrich_jobs_everify()
+    #     start_dice_description_backfill()
+    # except Exception as exc:
+    #     detail = f"MySQL save failed: {exc}"
+    #     finish_scrape_run(run_id, job_count_value=0, error=detail[:2000])
+    #     raise HTTPException(status_code=502, detail=detail[:2000]) from exc
+    # finish_scrape_run(run_id, job_count_value=len(this_run) or saved)
     try:
-        result = subprocess.run(
-            cmd,
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            timeout=_scrape_timeout(),
-            check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
-        )
-    except subprocess.TimeoutExpired:
-        finish_scrape_run(run_id, job_count_value=0, error="timeout")
-        raise
-    except Exception as exc:
-        finish_scrape_run(run_id, job_count_value=0, error=str(exc)[:2000])
-        raise
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "Scrapy crawl failed").strip()
-        finish_scrape_run(run_id, job_count_value=0, error=detail[-2000:])
-        raise HTTPException(status_code=502, detail=detail[-2000:])
-    this_run = load_jobs_json()
-    try:
-        saved = upsert_jobs(this_run)
-        enrich_jobs_everify()
+        result = sync_jobs_from_source()
+        saved = int(result.get("saved") or 0)
         start_dice_description_backfill()
     except Exception as exc:
-        detail = f"MySQL save failed: {exc}"
+        detail = f"Job sync failed: {exc}"
         finish_scrape_run(run_id, job_count_value=0, error=detail[:2000])
         raise HTTPException(status_code=502, detail=detail[:2000]) from exc
-    finish_scrape_run(run_id, job_count_value=len(this_run) or saved)
+    finish_scrape_run(run_id, job_count_value=saved)
 
 
 def _resume_response(parsed: dict, include_raw: bool) -> dict:
@@ -1243,10 +1242,14 @@ def health():
         "pdf_docx_convert": True,
         "resume_formats": ["pdf", "docx", "txt"],
         "mysql": mysql,
+        "source_mysql": source_mysql_configured(),
         "scrape_schedule": {
             "enabled": _truthy("SCRAPE_SCHEDULE_ENABLED", "true"),
             "tz": _env("SCRAPE_TZ", "Asia/Kolkata") or "Asia/Kolkata",
             "hours": _schedule_hours(),
+            "every_hour": True,
+            "minute": 0,
+            "mode": "source-db-sync",
         },
     }
 
@@ -1625,24 +1628,56 @@ def get_jobs(
         description="1-based page. Overrides offset. Uses limit, or 20 when limit is omitted.",
     ),
 ):
-    jobs = filter_jobs(load_jobs(0), parse_keywords(keywords), state, platform, days, city)
     wanted = e_verified.strip().lower()
     wanted = {"yes": "true", "no": "false", "1": "true", "0": "false"}.get(wanted, wanted)
-    if wanted in {"true", "false", "unknown"}:
-        jobs = [job for job in jobs if (job.get("e_verified") or "unknown") == wanted]
-    jobs = apply_listing_filters(
-        jobs,
-        work_model=work_model,
-        job_type=job_type,
-        experience_level=experience_level,
-        h1b_sponsorship=h1b_sponsorship,
-        clearance_required=clearance_required,
-        us_citizen_required=us_citizen_required,
-        years=years,
-    )
     limit, offset = _resolve_jobs_window(limit, offset, page)
-    page_rows = _page(jobs, limit, offset)
-    total = len(jobs)
+    if mysql_configured():
+        # Page in SQL. Loading every saved row and slicing afterwards takes
+        # longer than the IIS proxy allows, so the browser gets an empty 502.
+        chosen = listing_filter_params(
+            work_model=work_model,
+            job_type=job_type,
+            experience_level=experience_level,
+            h1b_sponsorship=h1b_sponsorship,
+            clearance_required=clearance_required,
+            us_citizen_required=us_citizen_required,
+            years=years,
+        )
+        page_rows, total = query_jobs_page(
+            keywords=parse_keywords(keywords),
+            state=state,
+            platforms=platform_filter_values(platform),
+            days=days,
+            city=city,
+            e_verified=wanted if wanted in {"true", "false", "unknown"} else "",
+            work_models=sorted(chosen["work_model"]),
+            job_types=sorted(chosen["job_type"]),
+            experience_levels=sorted(chosen["experience_level"]),
+            h1b=sorted(chosen["h1b_sponsorship"]),
+            clearance=sorted(chosen["clearance_required"]),
+            citizen=sorted(chosen["us_citizen_required"]),
+            years=years,
+            limit=limit,
+            offset=offset,
+        )
+        db_error = getattr(query_jobs_page, "last_error", None)
+    else:
+        jobs = filter_jobs(load_jobs(0), parse_keywords(keywords), state, platform, days, city)
+        if wanted in {"true", "false", "unknown"}:
+            jobs = [job for job in jobs if (job.get("e_verified") or "unknown") == wanted]
+        jobs = apply_listing_filters(
+            jobs,
+            work_model=work_model,
+            job_type=job_type,
+            experience_level=experience_level,
+            h1b_sponsorship=h1b_sponsorship,
+            clearance_required=clearance_required,
+            us_citizen_required=us_citizen_required,
+            years=years,
+        )
+        page_rows = _page(jobs, limit, offset)
+        total = len(jobs)
+        db_error = None
     payload = {
         "jobs": _with_time_ago(page_rows),
         "count": len(page_rows),
@@ -1653,7 +1688,6 @@ def get_jobs(
         "source": "mysql" if mysql_configured() else "json",
         **cache_meta(),
     }
-    db_error = getattr(load_jobs_mysql, "last_error", None)
     if db_error and total == 0:
         raise HTTPException(
             status_code=503,
@@ -1875,7 +1909,7 @@ async def scrape_jobs(
     source: str = Query("", description="Source id or platform whose status to set before this scrape"),
     status: str = Query("", description="active or inactive. Applied to source before the scrape starts"),
 ):
-    """Start a scrape and return immediately. IIS closes long requests with 502."""
+    """Start a source-database job sync and return immediately. IIS closes long requests with 502."""
     source_value, status_value = await _passed_source_status(request, source, status)
     updated = None
     if source_value or status_value:
@@ -1893,12 +1927,12 @@ async def scrape_jobs(
         "ok": True,
         "started": True,
         "running": True,
-        "message": "Scrape started. Poll GET /api/scrape/status until running is false, then check mysql.jobs.",
+        "message": "Job sync started. Poll GET /api/scrape/status until running is false, then check mysql.jobs.",
     }
     if updated:
         payload["source"] = updated["source"]
         payload["message"] = (
-            f"{updated['message']} Scrape started. Poll GET /api/scrape/status until running is false."
+            f"{updated['message']} Job sync started. Poll GET /api/scrape/status until running is false."
         )
     return JSONResponse(status_code=202, content=payload)
 
@@ -1907,26 +1941,18 @@ def _scrape_background(keywords: str, state: str, platform: str, city: str) -> N
     global _LAST_SCRAPE
     try:
         run_spider(keywords, state, platform, city)
-        jobs = [
-            job
-            for job in load_jobs_json()
-            if is_usa_job(
-                job.get("state") or "",
-                job.get("location") or "",
-                allow_bare_remote=(job.get("platform") or "") in US_SCOPED_PLATFORMS,
-            )
-        ]
+        db_total = mysql_job_count() if mysql_configured() else 0
         _LAST_SCRAPE = {
             "ok": True,
             "error": None,
-            "count": len(jobs),
-            "db_total": mysql_job_count() if mysql_configured() else len(jobs),
+            "count": db_total,
+            "db_total": db_total,
         }
-        log.info("Scrape saved %s jobs (db_total=%s)", len(jobs), _LAST_SCRAPE["db_total"])
+        log.info("Job sync saved jobs (db_total=%s)", db_total)
     except Exception as exc:
         detail = getattr(exc, "detail", None) or str(exc)
         _LAST_SCRAPE = {"ok": False, "error": str(detail)[:500], "count": 0, "db_total": None}
-        log.exception("Background scrape failed")
+        log.exception("Background job sync failed")
     finally:
         SCRAPE_LOCK.release()
 
@@ -1938,10 +1964,14 @@ def scrape_status():
         "running": SCRAPE_LOCK.locked(),
         "last_scrape": _LAST_SCRAPE,
         "mysql": mysql_health(),
+        "source_mysql": source_mysql_configured(),
         "schedule": {
             "enabled": _truthy("SCRAPE_SCHEDULE_ENABLED", "true"),
             "tz": _env("SCRAPE_TZ", "Asia/Kolkata") or "Asia/Kolkata",
             "hours": _schedule_hours(),
+            "every_hour": True,
+            "minute": 0,
+            "mode": "source-db-sync",
             "keywords": _env("SCRAPE_KEYWORDS", ""),
             "state": _env("SCRAPE_STATE", "All") or "All",
             "platform": _env("SCRAPE_PLATFORM", "All") or "All",

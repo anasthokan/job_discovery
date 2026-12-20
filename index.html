@@ -548,7 +548,7 @@
     </section>
 
     <section class="table-card" id="tableCard">
-      <div class="loading-overlay" id="loadingOverlay">Boards are being scraped... LinkedIn/Dice via Jina can take up to a minute.</div>
+      <div class="loading-overlay" id="loadingOverlay">Jobs are being copied from the source database...</div>
       <div class="table-container">
         <table>
           <thead>
@@ -672,7 +672,7 @@
     function setLoading(isLoading) {
       tableCard.classList.toggle("loading", isLoading);
       searchBtn.disabled = isLoading;
-      searchBtn.textContent = isLoading ? "Scraping…" : "Search Jobs";
+      searchBtn.textContent = isLoading ? "Syncing…" : "Search Jobs";
     }
 
     async function waitForScrape() {
@@ -689,7 +689,7 @@
       const pending = keywordInput.value.trim();
       if (pending) addKeyword(pending);
       setLoading(true);
-      setStatus("Boards are being scraped... this may take 20–60 seconds.");
+      setStatus("Jobs are being copied from the source database...");
       try {
         const res = await fetch(`/api/scrape?${queryParams()}`, { method: "POST" });
         const data = await res.json();
@@ -697,7 +697,7 @@
           throw new Error(data.detail || "Scrape failed");
         }
         if (data.started) {
-          setStatus("Scrape is running. This can take several minutes.");
+          setStatus("Job sync is running. This can take a minute.");
           const done = await waitForScrape();
           if (!done.ok) throw new Error(done.error || "Scrape failed");
           const listed = await fetch(`/api/jobs?${queryParams()}`);
@@ -712,9 +712,9 @@
         jobs = data.jobs || [];
         currentPage = 1;
         applyFilters(false);
-        setStatus(`Scraped ${data.count} US jobs. Results are listed below.`);
+        setStatus(`Synced ${data.count} US jobs. Results are listed below.`);
       } catch (err) {
-        setStatus(err.message || "Could not scrape jobs. Start the API with python api.py", true);
+        setStatus(err.message || "Could not sync jobs. Start the API with python api.py", true);
       } finally {
         setLoading(false);
       }

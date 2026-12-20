@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   currency VARCHAR(8) NOT NULL DEFAULT 'USD',
   PRIMARY KEY (id),
   UNIQUE KEY uk_jobs_public_id (public_id),
-  UNIQUE KEY uk_jobs_source_id (source_id)
+  UNIQUE KEY uk_jobs_source_id (source_id),
+  KEY idx_jobs_posted_at (posted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS job_discovery_candidates (

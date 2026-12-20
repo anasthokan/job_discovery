@@ -374,6 +374,28 @@ def _split(raw: str) -> list[str]:
     return [part.strip().lower() for part in (raw or "").split(",") if part.strip()]
 
 
+def listing_filter_params(
+    *,
+    work_model: str = "",
+    job_type: str = "",
+    experience_level: str = "",
+    h1b_sponsorship: str = "",
+    clearance_required: str = "",
+    us_citizen_required: str = "",
+    years: int | None = None,
+) -> dict:
+    """Dropdown values the jobs query should keep. Empty means that menu is unused."""
+    return {
+        "work_model": {_WORK_ALIASES.get(part, part) for part in _split(work_model)},
+        "job_type": {_JOB_TYPE_ALIASES.get(part, part) for part in _split(job_type)},
+        "experience_level": {_LEVEL_ALIASES.get(part, part) for part in _split(experience_level)},
+        "h1b_sponsorship": set(_split(h1b_sponsorship)),
+        "clearance_required": set(_split(clearance_required)),
+        "us_citizen_required": set(_split(us_citizen_required)),
+        "years": years,
+    }
+
+
 def apply_listing_filters(
     jobs: list[dict],
     *,
@@ -386,12 +408,21 @@ def apply_listing_filters(
     years: int | None = None,
 ) -> list[dict]:
     """Keep listings that match the Explore Jobs dropdowns. Blank filters are ignored."""
-    work = {_WORK_ALIASES.get(part, part) for part in _split(work_model)}
-    types = {_JOB_TYPE_ALIASES.get(part, part) for part in _split(job_type)}
-    levels = {_LEVEL_ALIASES.get(part, part) for part in _split(experience_level)}
-    h1b = set(_split(h1b_sponsorship))
-    clearance = set(_split(clearance_required))
-    citizen = set(_split(us_citizen_required))
+    chosen = listing_filter_params(
+        work_model=work_model,
+        job_type=job_type,
+        experience_level=experience_level,
+        h1b_sponsorship=h1b_sponsorship,
+        clearance_required=clearance_required,
+        us_citizen_required=us_citizen_required,
+        years=years,
+    )
+    work = chosen["work_model"]
+    types = chosen["job_type"]
+    levels = chosen["experience_level"]
+    h1b = chosen["h1b_sponsorship"]
+    clearance = chosen["clearance_required"]
+    citizen = chosen["us_citizen_required"]
     if not any((work, types, levels, h1b, clearance, citizen)) and years is None:
         return jobs
     kept = []

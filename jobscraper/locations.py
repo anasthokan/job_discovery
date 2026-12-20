@@ -383,6 +383,133 @@ def normalize_scraped_location(
     return state, location
 
 
+def _padded_location_sql() -> str:
+    """Lowercased state + location, with New Mexico removed so it is not Mexico."""
+    return (
+        "CONCAT(' ', REPLACE(LOWER(CONCAT_WS(' ', state, location)), 'new mexico', ' '), ' ')"
+    )
+
+
+def _absent_words_sql(expr: str, words: tuple[str, ...]) -> tuple[str, list]:
+    checks = []
+    params: list[str] = []
+    for word in words:
+        checks.append(f"LOCATE(%s, {expr}) = 0")
+        params.append(f" {word.lower()} ")
+    return " AND ".join(checks), params
+
+
+def usa_keep_sql() -> tuple[str, list]:
+    """SQL for the US check on GET /api/jobs.
+
+    Bare Remote stays only for boards whose search was already limited to the
+    United States. A named US state or a United States phrase stays for every
+    board. Foreign countries, foreign cities, and worldwide scopes are removed.
+    """
+    blob = _padded_location_sql()
+    countries, country_params = _absent_words_sql(blob, _FOREIGN_COUNTRIES)
+    scopes, scope_params = _absent_words_sql(
+        blob,
+        (
+            "worldwide",
+            "world-wide",
+            "anywhere",
+            "global",
+            "international",
+            "multi-country",
+            "multicountry",
+            "north america",
+            "emea",
+            "apac",
+            "latam",
+            "europe",
+            "european union",
+            "asia",
+            "africa",
+            "latin america",
+        ),
+    )
+    cities, city_params = _absent_words_sql(blob, _FOREIGN_CITIES)
+    known = [name for name in (*STATE_ABBREV.keys(), "Multiple US", "United States")]
+    known_slots = ", ".join(["%s"] * len(known))
+    platforms = sorted(US_SCOPED_PLATFORMS)
+    platform_slots = ", ".join(["%s"] * len(platforms))
+    phrases = (
+        " united states ",
+        " united states of america ",
+        " u.s.a. ",
+        " u.s.a ",
+        " u.s. ",
+        " usa ",
+        " us-only ",
+        " us only ",
+        " us ",
+    )
+    phrase_sql = " OR ".join(f"LOCATE(%s, {blob}) > 0" for _ in phrases)
+    remote_words = sorted(_PLAIN_REMOTE_WORDS | {""})
+    remote_slots = ", ".join(["%s"] * len(remote_words))
+    sql = (
+        f"({countries}) AND ({scopes}) AND ("
+        f"state IN ({known_slots}) OR {phrase_sql} OR ("
+        f"platform IN ({platform_slots}) AND "
+        f"LOWER(TRIM(IFNULL(state, ''))) IN ({remote_slots})"
+        f")) AND (({cities}) OR state IN ({known_slots}))"
+    )
+    params = [
+        *country_params,
+        *scope_params,
+        *known,
+        *phrases,
+        *platforms,
+        *remote_words,
+        *city_params,
+        *known,
+    ]
+    return sql, params
+
+
+def state_filter_sql(selected: str) -> tuple[str, list]:
+    """SQL for one Location menu value. All and blank add nothing."""
+    selected = (selected or "").strip()
+    if not selected or selected.lower() == "all":
+        return "", []
+    hay = "LOWER(CONCAT_WS(' ', state, location))"
+    if selected == "Remote":
+        return (
+            f"(state IN ('Remote', 'United States') OR {hay} LIKE %s)",
+            ["%remote%"],
+        )
+    parts = [
+        "state = %s",
+        "INSTR(state, %s) > 0",
+        f"INSTR({hay}, %s) > 0",
+    ]
+    params: list[str] = [selected, selected, selected.lower()]
+    abbrev = STATE_ABBREV.get(selected, "")
+    if abbrev:
+        parts.append(f"INSTR({hay}, %s) > 0")
+        params.append(f", {abbrev.lower()}")
+    for city in STATE_CITIES.get(selected, []):
+        parts.append(f"INSTR({hay}, %s) > 0")
+        params.append(city.lower())
+    return "(" + " OR ".join(parts) + ")", params
+
+
+def city_filter_sql(city: str) -> tuple[str, list]:
+    """SQL for the city box. Blank adds nothing."""
+    city = (city or "").strip()
+    if not city:
+        return "", []
+    clauses = ["LOWER(location) LIKE %s"]
+    params = [f"%{city.lower()}%"]
+    hint = CITY_MUSE_HINTS.get(city.lower(), "")
+    head = hint.split(",")[0].strip().lower() if hint else ""
+    if head and head != city.lower():
+        clauses.append("LOWER(location) LIKE %s")
+        params.append(f"%{head}%")
+    return "(" + " OR ".join(clauses) + ")", params
+
+
 def matches_state_filter(job_state: str, job_location: str, selected: str) -> bool:
     if not is_usa_job(job_state, job_location):
         return False
