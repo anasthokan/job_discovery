@@ -390,13 +390,41 @@ def _padded_location_sql() -> str:
     )
 
 
-def _absent_words_sql(expr: str, words: tuple[str, ...]) -> tuple[str, list]:
-    checks = []
-    params: list[str] = []
-    for word in words:
-        checks.append(f"LOCATE(%s, {expr}) = 0")
-        params.append(f" {word.lower()} ")
-    return " AND ".join(checks), params
+_NON_US_SCOPES = (
+    "worldwide",
+    "world-wide",
+    "anywhere",
+    "global",
+    "international",
+    "multi-country",
+    "multicountry",
+    "north america",
+    "emea",
+    "apac",
+    "latam",
+    "europe",
+    "european union",
+    "asia",
+    "africa",
+    "latin america",
+)
+_USA_PHRASES = (
+    "united states",
+    "united states of america",
+    "u.s.a.",
+    "u.s.a",
+    "u.s.",
+    "usa",
+    "us-only",
+    "us only",
+    "us",
+)
+
+
+def _padded_word_regexp(words: tuple[str, ...] | list[str]) -> str:
+    """Match any whole padded word. Dots in U.S. phrases stay literal."""
+    inner = "|".join(re.escape(str(word).lower()) for word in words)
+    return f" ({inner}) "
 
 
 def usa_keep_sql() -> tuple[str, list]:
@@ -405,64 +433,31 @@ def usa_keep_sql() -> tuple[str, list]:
     Bare Remote stays only for boards whose search was already limited to the
     United States. A named US state or a United States phrase stays for every
     board. Foreign countries, foreign cities, and worldwide scopes are removed.
+    One REGEXP per word group keeps the location text from being rebuilt for
+    every country and city on every row.
     """
     blob = _padded_location_sql()
-    countries, country_params = _absent_words_sql(blob, _FOREIGN_COUNTRIES)
-    scopes, scope_params = _absent_words_sql(
-        blob,
-        (
-            "worldwide",
-            "world-wide",
-            "anywhere",
-            "global",
-            "international",
-            "multi-country",
-            "multicountry",
-            "north america",
-            "emea",
-            "apac",
-            "latam",
-            "europe",
-            "european union",
-            "asia",
-            "africa",
-            "latin america",
-        ),
-    )
-    cities, city_params = _absent_words_sql(blob, _FOREIGN_CITIES)
     known = [name for name in (*STATE_ABBREV.keys(), "Multiple US", "United States")]
     known_slots = ", ".join(["%s"] * len(known))
     platforms = sorted(US_SCOPED_PLATFORMS)
     platform_slots = ", ".join(["%s"] * len(platforms))
-    phrases = (
-        " united states ",
-        " united states of america ",
-        " u.s.a. ",
-        " u.s.a ",
-        " u.s. ",
-        " usa ",
-        " us-only ",
-        " us only ",
-        " us ",
-    )
-    phrase_sql = " OR ".join(f"LOCATE(%s, {blob}) > 0" for _ in phrases)
     remote_words = sorted(_PLAIN_REMOTE_WORDS | {""})
     remote_slots = ", ".join(["%s"] * len(remote_words))
     sql = (
-        f"({countries}) AND ({scopes}) AND ("
-        f"state IN ({known_slots}) OR {phrase_sql} OR ("
+        f"({blob} NOT REGEXP %s) AND ({blob} NOT REGEXP %s) AND ("
+        f"state IN ({known_slots}) OR {blob} REGEXP %s OR ("
         f"platform IN ({platform_slots}) AND "
         f"LOWER(TRIM(IFNULL(state, ''))) IN ({remote_slots})"
-        f")) AND (({cities}) OR state IN ({known_slots}))"
+        f")) AND (({blob} NOT REGEXP %s) OR state IN ({known_slots}))"
     )
     params = [
-        *country_params,
-        *scope_params,
+        _padded_word_regexp(_FOREIGN_COUNTRIES),
+        _padded_word_regexp(_NON_US_SCOPES),
         *known,
-        *phrases,
+        _padded_word_regexp(_USA_PHRASES),
         *platforms,
         *remote_words,
-        *city_params,
+        _padded_word_regexp(_FOREIGN_CITIES),
         *known,
     ]
     return sql, params

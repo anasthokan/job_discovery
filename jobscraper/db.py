@@ -318,6 +318,7 @@ def _tune_session(conn) -> None:
             cur.execute("SET SESSION wait_timeout=300")
             cur.execute("SET SESSION interactive_timeout=300")
             cur.execute("SET SESSION max_execution_time=20000")
+            cur.execute("SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci")
     except Exception:
         pass
 
@@ -1644,9 +1645,11 @@ _DAYS_SORT_SQL = (
 )
 _PAGE_COLUMNS = (
     "id AS api_id, "
-    "COALESCE(NULLIF(source_id, ''), public_id, CAST(id AS CHAR)) AS id, "
+    "COALESCE(NULLIF(source_id, ''), public_id, "
+    "CONVERT(CAST(id AS CHAR) USING utf8mb4) COLLATE utf8mb4_unicode_ci) AS id, "
     "title, company, skills, state, location, platform, "
-    "days_ago, url, '' AS description, "
+    "days_ago, url, "
+    "CONVERT('' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS description, "
     "job_type, work_model, experience_level, "
     "years_experience, h1b_sponsorship, clearance_required, us_citizen_required, "
     "salary_min, salary_max, posted_at, e_verified, e_verify_name, "
@@ -1740,20 +1743,21 @@ def _ranked_from(where_sql: str) -> str:
         "CHAR(1), LOWER(TRIM(IFNULL(location, ''))))"
         ")"
     )
-    union = (
+    window = (
+        "(posted_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL %s SECOND) "
+        "OR (posted_at IS NULL AND COALESCE(days_ago, 0) <= %s))"
+    )
+    source = (
         f"SELECT {_PAGE_COLUMNS} FROM {JOBS_TABLE} "
-        f"WHERE posted_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL %s SECOND) AND {where_sql} "
-        f"UNION ALL "
-        f"SELECT {_PAGE_COLUMNS} FROM {JOBS_TABLE} "
-        f"WHERE posted_at IS NULL AND COALESCE(days_ago, 0) <= %s AND {where_sql}"
+        f"WHERE {window} AND {where_sql}"
     )
     if not _WINDOW_SQL:
-        return f"SELECT * FROM ({union}) src WHERE days_sort <= %s"
+        return f"SELECT * FROM ({source}) src WHERE days_sort <= %s"
     return (
         "SELECT * FROM ("
         f"SELECT src.*, ROW_NUMBER() OVER (PARTITION BY {partition} "
         "ORDER BY src.last_seen_at DESC, src.api_id DESC) AS rn "
-        f"FROM ({union}) src"
+        f"FROM ({source}) src"
         ") numbered WHERE rn = 1 AND days_sort <= %s"
     )
 
@@ -1797,7 +1801,6 @@ def jobs_page_statement(
         day_count = 0
     body_params: list = [
         posted_window_seconds(day_count),
-        *where_params,
         day_count,
         *where_params,
         day_count,
@@ -1852,7 +1855,6 @@ def _jobs_count_statement(**kwargs) -> tuple[str, list]:
         day_count = 0
     params: list = [
         posted_window_seconds(day_count),
-        *where_params,
         day_count,
         *where_params,
         day_count,
@@ -2177,50 +2179,42 @@ def _query_listing_filter_values() -> dict | None:
     if not mysql_configured():
         return _empty_listing_filters()
     found = _empty_listing_filters()
+    conn = None
+    previous_timeout = None
+    sock = None
     try:
         conn = get_conn()
         if conn is None:
             return _empty_listing_filters()
+        previous_timeout, sock = _set_read_timeout(conn, 60)
         with conn.cursor() as cur:
             try:
                 cur.execute("SET SESSION max_execution_time=0")
             except Exception:
                 pass
-            for column in _LISTING_VALUE_COLUMNS:
-                cur.execute(
-                    f"SELECT DISTINCT `{column}` AS item FROM {JOBS_TABLE} "
-                    f"WHERE {_VISIBLE_JOB_SQL} "
-                    f"AND `{column}` IS NOT NULL AND TRIM(`{column}`) <> '' "
-                    f"AND LOWER(TRIM(`{column}`)) <> 'unknown'",
-                    _VISIBLE_JOB_PARAMS,
-                )
-                for row in cur.fetchall() or []:
-                    lowered = {str(key).lower(): value for key, value in (row or {}).items()}
-                    raw = lowered.get("item")
-                    if raw is None:
-                        raw = lowered.get(column)
-                    text = str(raw or "").strip()
-                    if text and text.lower() != "unknown":
-                        found[column].append(text)
+            columns = ", ".join(f"`{column}`" for column in _LISTING_VALUE_COLUMNS)
             cur.execute(
-                f"SELECT MIN(years_experience) AS years_min, MAX(years_experience) AS years_max "
-                f"FROM {JOBS_TABLE} "
-                f"WHERE {_VISIBLE_JOB_SQL} AND years_experience IS NOT NULL",
+                f"SELECT {columns}, years_experience FROM {JOBS_TABLE} "
+                f"WHERE {_VISIBLE_JOB_SQL}",
                 _VISIBLE_JOB_PARAMS,
             )
-            span = {str(key).lower(): value for key, value in (cur.fetchone() or {}).items()}
-            for key in ("years_min", "years_max"):
-                raw = span.get(key)
-                if raw is None or str(raw).strip() == "":
-                    continue
-                try:
-                    found[key] = int(raw)
-                except (TypeError, ValueError):
-                    continue
+            found = _collect_listing_filters(list(cur.fetchall() or []))
+            try:
+                cur.execute("SET SESSION max_execution_time=20000")
+            except Exception:
+                pass
     except Exception:
         close_conn()
         log.exception("listing filter lookup failed")
         return None
+    finally:
+        if conn is not None and previous_timeout is not None:
+            _set_read_timeout(conn, previous_timeout)
+            if sock is not None:
+                try:
+                    sock.settimeout(previous_timeout)
+                except Exception:
+                    pass
     return found
 
 

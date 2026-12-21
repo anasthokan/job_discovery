@@ -21,7 +21,8 @@ class JobsPageSqlTests(unittest.TestCase):
         )
         self.assertIn("LIMIT %s OFFSET %s", sql)
         self.assertNotIn("raw_description", sql)
-        self.assertIn("'' AS description", sql)
+        self.assertIn("AS description", sql)
+        self.assertNotIn("UNION ALL", sql)
         self.assertIn("posted_at >= DATE_SUB", sql)
         self.assertIn("ROW_NUMBER()", sql)
         self.assertEqual(params[-2:], [10, 20])
@@ -31,10 +32,13 @@ class JobsPageSqlTests(unittest.TestCase):
     def test_usa_keep_places_remote_only_on_us_scoped_boards(self):
         sql, params = usa_keep_sql()
         self.assertIn("platform IN", sql)
+        self.assertIn("REGEXP", sql)
+        self.assertNotIn("LOCATE(", sql)
         self.assertIn("LinkedIn", params)
         self.assertIn("California", params)
         self.assertNotIn("Remote", params)
         self.assertEqual(sql.count("%s"), len(params))
+        self.assertLess(len(params), 160)
 
     def test_listing_params_normalize_aliases(self):
         chosen = listing_filter_params(work_model="on-site, wfh", job_type="full-time", years=5)
