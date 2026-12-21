@@ -152,6 +152,33 @@ def skills_from_text(*parts: str) -> list[str]:
     return normalize_skills(found)
 
 
+def recommend_lookup_tokens(job_titles: str = "", summary: str = "") -> tuple[list[str], list[str]]:
+    """Title and skill needles used to load a recommend pool without reading every job."""
+    titles = [part.strip() for part in re.split(r"[,;/|]+", job_titles or "") if part.strip()][:3]
+    title_tokens: list[str] = []
+    seen: set[str] = set()
+    for title in titles:
+        distinctive, generic = _title_tokens(title)
+        for token in distinctive or generic:
+            if token not in seen:
+                seen.add(token)
+                title_tokens.append(token)
+    skill_tokens: list[str] = []
+    for skill in skills_from_text(job_titles, summary):
+        key = re.sub(r"[^a-z0-9]", "", skill.lower())
+        if len(key) >= 2 and key not in seen:
+            seen.add(key)
+            skill_tokens.append(key)
+    if not title_tokens:
+        for word in _content_words(summary, set(skill_tokens)):
+            if word not in seen:
+                seen.add(word)
+                skill_tokens.append(word)
+            if len(skill_tokens) >= 8:
+                break
+    return title_tokens, skill_tokens
+
+
 def _title_tokens(title: str) -> tuple[list[str], list[str]]:
     distinctive: list[str] = []
     generic: list[str] = []

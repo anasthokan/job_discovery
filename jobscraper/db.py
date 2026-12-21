@@ -1608,6 +1608,107 @@ def load_jobs_by_title(tokens: list[str], *, platform: str = "All", days: int | 
         return []
 
 
+def load_recommend_candidates(
+    *,
+    title_tokens: list[str] | None = None,
+    skill_tokens: list[str] | None = None,
+    platform: str = "All",
+    days: int | None = None,
+) -> list[dict]:
+    """Load a recommend pool by title or skill, without reading descriptions.
+
+    Ranking used to SELECT every saved job and a description preview. That scan
+    ran past the IIS proxy limit and the dashboard recommend call returned 502.
+    """
+    load_recommend_candidates.last_error = None
+    title_needles = _clean_needles(title_tokens)
+    skill_needles = _clean_needles(skill_tokens)
+    if (not title_needles and not skill_needles) or not mysql_configured():
+        return []
+    title_expr = (
+        "REPLACE(REPLACE(REPLACE(REPLACE(LOWER(title), '-', ''), '.', ''), '/', ''), ' ', '')"
+    )
+    skill_expr = "LOWER(CAST(skills AS CHAR))"
+    where = [
+        "platform <> %s",
+        "(source_id IS NULL OR source_id NOT LIKE %s)",
+        "url NOT LIKE %s",
+        "url NOT LIKE %s",
+    ]
+    params: list = ["Seed", "seed-%", "%://jobs.example.com/%", "%://example.com/%"]
+    match_parts: list[str] = []
+    for needle in title_needles:
+        match_parts.append(f"{title_expr} LIKE %s")
+        params.append(f"%{needle}%")
+    for needle in skill_needles:
+        match_parts.append(f"{title_expr} LIKE %s")
+        params.append(f"%{needle}%")
+        match_parts.append(f"{skill_expr} LIKE %s")
+        params.append(f"%{needle}%")
+    where.append("(" + " OR ".join(match_parts) + ")")
+    selected = platform_filter_values(platform)
+    if selected:
+        where.append(f"platform IN ({', '.join(['%s'] * len(selected))})")
+        params.extend(selected)
+    if days is not None:
+        where.append(
+            "(posted_at IS NULL OR TIMESTAMPDIFF(DAY, posted_at, UTC_TIMESTAMP()) <= %s)"
+        )
+        params.append(max(int(days), 0) + 1)
+    try:
+        conn = get_conn()
+        if conn is None:
+            load_recommend_candidates.last_error = "MySQL connection failed"
+            return []
+        previous_timeout, sock = _set_read_timeout(conn, 40)
+        try:
+            with conn.cursor() as cur:
+                try:
+                    cur.execute("SET SESSION max_execution_time=30000")
+                except Exception:
+                    pass
+                cur.execute(
+                    "SELECT id AS api_id, "
+                    "COALESCE(NULLIF(source_id, ''), public_id, CAST(id AS CHAR)) AS id, "
+                    "title, company, skills, state, location, platform, "
+                    "days_ago, url, '' AS description, "
+                    "job_type, work_model, experience_level, "
+                    "years_experience, h1b_sponsorship, clearance_required, us_citizen_required, "
+                    "salary_min, salary_max, posted_at, e_verified, e_verify_name "
+                    f"FROM {JOBS_TABLE} "
+                    f"WHERE {' AND '.join(where)}",
+                    params,
+                )
+                rows = cur.fetchall() or []
+                try:
+                    cur.execute("SET SESSION max_execution_time=20000")
+                except Exception:
+                    pass
+        finally:
+            _set_read_timeout(conn, previous_timeout)
+            if sock is not None and previous_timeout is not None:
+                try:
+                    sock.settimeout(previous_timeout)
+                except Exception:
+                    pass
+        load_recommend_candidates.last_error = None
+        return [_job_payload(row, include_raw=False) for row in rows]
+    except Exception as exc:
+        load_recommend_candidates.last_error = str(exc)[:300]
+        log.exception("MySQL recommend lookup failed")
+        close_conn()
+        return []
+
+
+def _clean_needles(tokens: list[str] | None) -> list[str]:
+    needles: list[str] = []
+    for token in tokens or []:
+        cleaned = re.sub(r"[^a-z0-9]", "", str(token or "").strip().lower())
+        if re.fullmatch(r"[a-z0-9]{2,}", cleaned) and cleaned not in needles:
+            needles.append(cleaned)
+    return needles
+
+
 def _set_read_timeout(conn, seconds: int | None) -> tuple[object, object]:
     """Raise the socket read wait for one long listing query, then restore it."""
     previous = getattr(conn, "_read_timeout", None)
@@ -2343,6 +2444,10 @@ _TITLE_NORMS = {
     "preferredjobtitle",
     "preferredroles",
     "preferredrole",
+    "desiredroles",
+    "desiredrole",
+    "jobtitles",
+    "jobtitle",
 }
 _SUMMARY_NORMS = {"executivesummary", "professionalsummary"}
 
@@ -2427,9 +2532,11 @@ def _saved_role_text(cur, user_id: int, profile_row: dict) -> tuple[str, str]:
                 LOWER(c.COLUMN_NAME) LIKE %s
                 OR LOWER(c.COLUMN_NAME) LIKE %s
                 OR LOWER(c.COLUMN_NAME) LIKE %s
+                OR LOWER(c.COLUMN_NAME) LIKE %s
+                OR LOWER(c.COLUMN_NAME) LIKE %s
               )
             """,
-            ("%target%", "%summary%", "%role%"),
+            ("%target%", "%summary%", "%role%", "%preferen%", "%setting%"),
         )
         links = list(cur.fetchall() or [])
     except Exception:
@@ -2444,6 +2551,8 @@ def _saved_role_text(cur, user_id: int, profile_row: dict) -> tuple[str, str]:
             bucket = title_values
         elif kind in _SUMMARY_NORMS:
             bucket = summary_values
+        elif "preferen" in kind or "setting" in kind:
+            bucket = None
         else:
             continue
         owner = str(link.get("owner_column") or "")
@@ -2457,7 +2566,23 @@ def _saved_role_text(cur, user_id: int, profile_row: dict) -> tuple[str, str]:
             owner,
             key,
         ):
-            text = _as_text(row.get("value"))
+            value = row.get("value")
+            if bucket is None:
+                parsed = value if isinstance(value, dict) else None
+                if parsed is None and isinstance(value, str) and value.strip().startswith("{"):
+                    try:
+                        parsed = json.loads(value)
+                    except json.JSONDecodeError:
+                        parsed = None
+                if isinstance(parsed, dict):
+                    title_text = _pick_field(parsed, _TITLE_NORMS)
+                    summary_text = _pick_field(parsed, _SUMMARY_NORMS)
+                    if title_text and title_text not in title_values:
+                        title_values.append(title_text)
+                    if summary_text and summary_text not in summary_values:
+                        summary_values.append(summary_text)
+                continue
+            text = _as_text(value)
             if text and text not in bucket:
                 bucket.append(text)
     if not titles and title_values:

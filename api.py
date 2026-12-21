@@ -60,6 +60,7 @@ from jobscraper.recommend import (
     normalize_skills,
     parse_skill_query,
     recommend_jobs,
+    recommend_lookup_tokens,
     recommend_saved_profile,
 )
 from jobscraper.search import search_jobs, tokens as search_tokens
@@ -82,6 +83,7 @@ from jobscraper.db import (
     listing_filter_values,
     load_jobs as load_jobs_mysql,
     load_jobs_by_title,
+    load_recommend_candidates,
     query_jobs_page,
     mysql_configured,
     save_candidate as save_candidate_mysql,
@@ -405,6 +407,9 @@ class CandidateProfile(BaseModel):
     education: list[CandidateSchool] = Field(default_factory=list)
     custom_answers: list[CandidateAnswer] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
+    target_job_titles: str = ""
+    executive_summary: str = ""
+    targetRoles: str = ""
     resume_text: str = ""
     cover_letter_text: str = ""
     authorized_to_work: str = ""
@@ -976,7 +981,14 @@ def _recommend_payload(
             SCRAPE_LOCK.release()
     list_state = "All" if profile is not None and (not state or state == "All") else state
     list_city = "" if profile is not None and not city else city
-    pool = load_jobs(4000 if text_mode else 800)
+    pool = _recommend_pool(
+        text_mode=text_mode,
+        title=title,
+        description=body,
+        skills=skills,
+        platform=platform,
+        days=days,
+    )
     filtered = filter_jobs(pool, [], list_state, platform, days, list_city)
     if profile is not None:
         filtered = filter_jobs_for_candidate(filtered, profile, state=state, city=city)
@@ -2344,11 +2356,20 @@ def _require_candidate(candidate_id: str) -> tuple[str, dict]:
                 detail=f"No user found for id '{cid}'.",
             )
         profile = normalize_profile(app_user)
-    elif app_user is not None:
+    else:
+        profile = dict(profile)
         if not profile.get("target_job_titles"):
-            profile["target_job_titles"] = app_user.get("target_job_titles") or ""
-        if not profile.get("executive_summary"):
-            profile["executive_summary"] = app_user.get("executive_summary") or ""
+            profile["target_job_titles"] = (
+                profile.get("targetRoles")
+                or profile.get("target_roles")
+                or profile.get("targetRole")
+                or ""
+            )
+        if app_user is not None:
+            if not profile.get("target_job_titles"):
+                profile["target_job_titles"] = app_user.get("target_job_titles") or ""
+            if not profile.get("executive_summary"):
+                profile["executive_summary"] = app_user.get("executive_summary") or ""
     return cid, profile
 
 
@@ -2402,6 +2423,47 @@ async def upload_candidate_resume(
     return {"ok": True, "candidate_id": cid, "skills": skills_from_profile(saved)}
 
 
+def _recommend_pool(
+    *,
+    text_mode: bool,
+    title: str,
+    description: str,
+    skills: list[str],
+    platform: str,
+    days: int,
+) -> list[dict]:
+    """Load only the listings recommend can rank. A full table read times out behind IIS."""
+    if mysql_configured():
+        if text_mode:
+            title_tokens, skill_tokens = recommend_lookup_tokens(title, description)
+        else:
+            title_tokens, skill_tokens = [], [
+                re.sub(r"[^a-z0-9]", "", str(skill).lower()) for skill in skills
+            ]
+        rows = load_recommend_candidates(
+            title_tokens=title_tokens,
+            skill_tokens=skill_tokens,
+            platform=platform,
+            days=days,
+        )
+        if rows or not getattr(load_recommend_candidates, "last_error", None):
+            return rows
+    return load_jobs(0)
+
+
+def _candidate_filters_active(profile: dict, *, state: str, city: str) -> bool:
+    filters = applied_filters(profile, state=state, city=city)
+    if filters.get("state") not in ("", "All", None):
+        return True
+    if filters.get("city"):
+        return True
+    if filters.get("open_to_remote") == "no":
+        return True
+    if filters.get("need_visa_sponsorship") == "yes" or filters.get("authorized_to_work") == "no":
+        return True
+    return filters.get("years") is not None
+
+
 def _all_jobs_payload(
     *,
     state: str,
@@ -2414,15 +2476,35 @@ def _all_jobs_payload(
     profile: dict,
 ) -> dict:
     """Listings for the URL filters. Saved skills are not read and do not rank or drop jobs."""
-    pool = load_jobs()
     list_state = "All" if not state or state == "All" else state
     list_city = "" if not city else city
-    filtered = filter_jobs(pool, [], list_state, platform, days, list_city)
-    filtered = filter_jobs_for_candidate(filtered, profile, state=state, city=city)
     page_num = max(page, 1)
     start = (page_num - 1) * limit
-    rows = filtered[start : start + limit]
     hint = None
+    if mysql_configured() and not _candidate_filters_active(profile, state=state, city=city):
+        rows, total = query_jobs_page(
+            state=list_state,
+            platforms=platform_filter_values(platform),
+            days=days,
+            city=list_city,
+            limit=limit,
+            offset=start,
+        )
+        if not rows and getattr(query_jobs_page, "last_error", None):
+            pool = load_jobs(0)
+            filtered = filter_jobs(pool, [], list_state, platform, days, list_city)
+            filtered = filter_jobs_for_candidate(filtered, profile, state=state, city=city)
+            total = len(filtered)
+            rows = filtered[start : start + limit]
+        else:
+            filtered = rows
+            pool = rows
+    else:
+        pool = load_jobs(0) if mysql_configured() else load_jobs()
+        filtered = filter_jobs(pool, [], list_state, platform, days, list_city)
+        filtered = filter_jobs_for_candidate(filtered, profile, state=state, city=city)
+        total = len(filtered)
+        rows = filtered[start : start + limit]
     if not pool:
         hint = _empty_cache_hint()
     elif not filtered:
@@ -2433,10 +2515,10 @@ def _all_jobs_payload(
         "skills": [],
         "jobs": _with_time_ago(rows),
         "count": len(rows),
-        "total": len(filtered),
+        "total": total,
         "limit": limit,
         "offset": start,
-        "pagination": _pagination(len(filtered), limit, start),
+        "pagination": _pagination(total, limit, start),
         "filters": applied_filters(profile, state=state, city=city),
         "hint": hint,
         **cache_meta(),

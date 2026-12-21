@@ -1,6 +1,12 @@
 import unittest
 
-from jobscraper.recommend import recommend_by_text, recommend_jobs, recommend_saved_profile
+from jobscraper.candidates import normalize_profile
+from jobscraper.recommend import (
+    recommend_by_text,
+    recommend_jobs,
+    recommend_lookup_tokens,
+    recommend_saved_profile,
+)
 
 
 JOBS = [
@@ -116,6 +122,15 @@ class RecommendByTextTests(unittest.TestCase):
         ranked = recommend_jobs(JOBS, ["Python", "FastAPI"])
         self.assertEqual([job["title"] for job in ranked], ["Backend Engineer"])
         self.assertNotIn("title_match", ranked[0]["match"])
+
+    def test_lookup_tokens_keep_fullstack_as_one_title_needle(self):
+        titles, skills = recommend_lookup_tokens("Full Stack Developer", "")
+        self.assertEqual(titles, ["fullstack"])
+        self.assertEqual(skills, [])
+
+    def test_dashboard_target_roles_fill_saved_titles(self):
+        profile = normalize_profile({"targetRoles": "Full Stack Developer"})
+        self.assertEqual(profile["target_job_titles"], "Full Stack Developer")
 
 
 if __name__ == "__main__":
